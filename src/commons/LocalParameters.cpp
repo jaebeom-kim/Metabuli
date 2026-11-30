@@ -490,6 +490,13 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &inspectMacroStrongCov,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        UNIFIED_SCORE(UNIFIED_SCORE_ID,
+                "--unified-score",
+                "inspect-candidates: report the unified score of credited reads' k-mer positions",
+                "inspect-candidates: report the unified score (2^H / effective bins, where H is the Shannon entropy of the credited reads' k-mer position bin counts; same formula as the classify report's unified_score). Needs a --kmer-pos candidate DB and genome sizes. 0: off, 1: on",
+                typeid(int),
+                (void *) &inspectUnifiedScore,
+                "^[0-1]$"),
         AVG_SCORE(AVG_SCORE_ID,
                 "--avg-score",
                 "inspect-candidates: report mean idScore over credited reads (0/1)",
@@ -952,6 +959,7 @@ LocalParameters::LocalParameters() :
     inspectMacroStrongCov = 0.0f;
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
+    inspectUnifiedScore = 0;
     minBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1225,6 +1233,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&TIE_RATIO);
     inspectCandidates.push_back(&MACRO_COV);
     inspectCandidates.push_back(&MACRO_STRONG_COV);
+    inspectCandidates.push_back(&UNIFIED_SCORE);
     inspectCandidates.push_back(&AVG_SCORE);
     inspectCandidates.push_back(&UNIQUE_RATIO);
 

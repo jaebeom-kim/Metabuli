@@ -45,6 +45,11 @@
 //                    database-absent organism keeps broad weak coverage while
 //                    its strong reads collapse into shared regions
 //                    (strongVsAll << 1). Implies the --macro-cov columns.
+//   --unified-score : unified score of the credited reads' full k-mer position
+//                    bins (2^H / effective bins, H = Shannon entropy of the
+//                    per-bin counts; computeCoverageMetric, the same formula as
+//                    the classify report's unified_score column). Needs a
+//                    --kmer-pos DB and genome sizes.
 
 namespace {
 
@@ -56,6 +61,9 @@ struct SpeciesMetrics {
     std::bitset<256> windows;  // distinct windows (locus >> 8) they occupy (k)
     uint32_t strongLociReads = 0;    // strong credited reads with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
+    std::vector<uint8_t> bins;       // full k-mer position histogram (unified score; lazily sized)
+    uint64_t binReads = 0;           // credited reads contributing to bins
+    uint64_t binReadLen = 0;         // their summed query length
 };
 
 } // namespace
@@ -67,6 +75,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     par.inspectMacroStrongCov = 0.0f;
     par.inspectAvgScore = 0;
     par.inspectUniqueRatio = 0;
+    par.inspectUnifiedScore = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];
@@ -91,11 +100,13 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     const float strongThreshold = par.inspectMacroStrongCov;
     const bool doStrongCov = strongThreshold > 0.0f;
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
-                        && par.inspectUniqueRatio == 0 && !doStrongCov;
+                        && par.inspectUniqueRatio == 0 && !doStrongCov
+                        && par.inspectUnifiedScore == 0;
     // The strong/all comparison needs the all-read occupancy as its baseline.
     const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov;
     const bool doAvgScore = noFlag || par.inspectAvgScore != 0;
     const bool doUniqueRatio = noFlag || par.inspectUniqueRatio != 0;
+    const bool doUnifiedScore = noFlag || par.inspectUnifiedScore != 0;
     const float tieRatio = par.tieRatio;
 
     // Candidate DBs store INTERNAL taxonomy IDs; load the source DB's taxonomy
@@ -103,7 +114,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     TaxonomyWrapper *taxonomy = loadTaxonomy(dbDir, par.taxonomyPath);
 
     std::unordered_map<TaxID, uint64_t> sp2genomeSize;
-    if (doMacroCov) {
+    if (doMacroCov || doUnifiedScore) {
         sp2genomeSize = loadSpeciesGenomeSizes(dbDir);
     }
 
@@ -152,6 +163,20 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             SpeciesMetrics &st = stats[cand.speciesId];
             st.reads += 1;
             st.scoreSum += cand.idScore;
+            if (doUnifiedScore && !cand.kmerPositions.empty()) {
+                // Full position histogram (saturating counts), as the classify
+                // path aggregates per-species coverage bins.
+                if (st.bins.empty()) {
+                    st.bins.resize(65536, 0);
+                }
+                for (const uint16_t pos : cand.kmerPositions) {
+                    if (st.bins[pos] < 255) {
+                        st.bins[pos]++;
+                    }
+                }
+                st.binReads += 1;
+                st.binReadLen += entry.queryLength;
+            }
             if (doMacroCov) {
                 const uint16_t locus = coverageLocus(cand.kmerPositions);
                 if (locus != 0) {
@@ -187,6 +212,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio";
     if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
+    if (doUnifiedScore) out << "\tunifiedScore";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -258,6 +284,15 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                         out << "\t-";
                     }
                 }
+            }
+        }
+        if (doUnifiedScore) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            if (st.bins.empty() || gsIt == sp2genomeSize.end() || gsIt->second == 0) {
+                out << "\t-"; // no k-mer positions or no genome size
+            } else {
+                out << '\t' << computeCoverageMetric(
+                    st.bins, st.binReads, st.binReadLen, gsIt->second).unifiedScore;
             }
         }
         out << '\n';

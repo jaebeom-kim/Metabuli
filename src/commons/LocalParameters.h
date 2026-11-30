@@ -140,6 +140,7 @@ public:
     // inspect-candidates: metric selection
     PARAMETER(MACRO_COV)
     PARAMETER(MACRO_STRONG_COV)
+    PARAMETER(UNIFIED_SCORE)
     PARAMETER(AVG_SCORE)
     PARAMETER(UNIQUE_RATIO)
     PARAMETER(MIN_CLADE_COUNT)
@@ -300,6 +301,7 @@ public:
     float inspectMacroStrongCov; // inspect-candidates: strong-read score threshold; >0 adds strong-stratified occupancy + comparison to the all-read occupancy
     int inspectAvgScore;   // inspect-candidates: 1 = report mean idScore over credited reads
     int inspectUniqueRatio;// inspect-candidates: 1 = report unique-top counts and fraction
+    int inspectUnifiedScore;// inspect-candidates: 1 = report unified score (2^H_obs / effective bins over the credited reads' k-mer position bins; same formula as the classify report)
     int minCladeCount;
     float minCladeProportion;
     std::string outFilteredResults;
