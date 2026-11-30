@@ -116,6 +116,20 @@ int genomeWindowCount(uint64_t genomeSize);
 // Returns 0 when the candidate carries no position information.
 uint16_t coverageLocus(const std::vector<uint16_t> &positions);
 
+// log10 of the uniform-placement tail bound P(n loci occupy <= k of W windows)
+// <= C(W,k) * (k/W)^n, clamped at 0 (the bound exceeds 1 when the occupancy is
+// unremarkable). Exact enough at small n (where a normal approximation of the
+// occupancy count is unusable) and conservative at large n. Shared by
+// inspect-candidates reporting and filter-candidates' breadth gate.
+double breadthLog10P(int W, int k, uint32_t n);
+
+// Load speciesId -> genome size from species2genomeSize.tsv (col0 = speciesId,
+// col2 = genome size). The file sits next to each k-mer list: at the top level
+// for classic DBs, under kmer-lists/<name>/ for sub-DB layout DBs (matching
+// Classifier::parseSp2GenomeSize, which reads it per sub-DB). Warns and returns
+// an empty map when no file is found anywhere.
+std::unordered_map<TaxID, uint64_t> loadSpeciesGenomeSizes(const std::string &dbDir);
+
 struct Assembly {
     std::string name;
     TaxID taxid;

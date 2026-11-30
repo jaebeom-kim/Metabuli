@@ -427,6 +427,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &minUniqueCount,
                 "^[0-9]+$"),
+        MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
+                "--min-breadth-ratio",
+                "Min. genome-window breadth of credited reads (filter-candidates)",
+                "filter-candidates (method 0): noise gate. Per species, one locus per credited read (top hit + within-margin ties) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (breadthRatio = k/E) AND the deficit is statistically significant (log10 tail probability < -4, so species with very few reads are never removed by this gate). Catches contamination-/shared-region-type species whose reads pile into a few genome regions. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
+                typeid(float),
+                (void *) &minBreadthRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         DROP_EMPTIED(DROP_EMPTIED_ID,
                 "--drop-emptied",
                 "Drop reads whose candidates are all filtered out (filter-candidates)",
@@ -938,6 +945,7 @@ LocalParameters::LocalParameters() :
     inspectMacroStrongCov = 0.0f;
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
+    minBreadthRatio = 0.0f;
     // Superkingdom taxonomy id
     virusTaxId = 10239;
     bacteriaTaxId = 2;
@@ -1178,6 +1186,7 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_COUNT);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     filterCandidates.push_back(&MIN_UNIQUE_COUNT);
+    filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
     // method 1: best-evidence + uniqueness
     filterCandidates.push_back(&MIN_STRONG_SCORE);

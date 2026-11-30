@@ -15,6 +15,7 @@
 #include <zlib.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <dirent.h>
 #include <random>
 #ifdef __linux__
@@ -142,6 +143,66 @@ uint16_t coverageLocus(const std::vector<uint16_t> &positions) {
         return 0;
     }
     return positions[first + (positions.size() - first) / 2];
+}
+
+double breadthLog10P(int W, int k, uint32_t n) {
+    const double logC = (std::lgamma(W + 1.0) - std::lgamma(k + 1.0) - std::lgamma(W - k + 1.0))
+                        / std::log(10.0);
+    const double log10P = logC + static_cast<double>(n) * std::log10(static_cast<double>(k) / static_cast<double>(W));
+    return log10P > 0.0 ? 0.0 : log10P;
+}
+
+std::unordered_map<TaxID, uint64_t> loadSpeciesGenomeSizes(const std::string &dbDir) {
+    std::unordered_map<TaxID, uint64_t> sp2genomeSize;
+
+    std::vector<std::string> dirs = {dbDir};
+    const std::string listsDir = dbDir + "/" + SUBDB_DIR_NAME;
+    DIR *dp = opendir(listsDir.c_str());
+    if (dp != nullptr) {
+        struct dirent *entry;
+        while ((entry = readdir(dp)) != nullptr) {
+            const std::string name = entry->d_name;
+            if (name == "." || name == "..") {
+                continue;
+            }
+            dirs.push_back(listsDir + "/" + name);
+        }
+        closedir(dp);
+    }
+
+    bool anyOpened = false;
+    for (const std::string &dir : dirs) {
+        const std::string fileName = dir + "/species2genomeSize.tsv";
+        std::ifstream infile(fileName);
+        if (!infile.is_open()) {
+            continue;
+        }
+        anyOpened = true;
+        std::string line;
+        while (std::getline(infile, line)) {
+            if (line.empty()) continue;
+            const size_t tab1 = line.find('\t');
+            if (tab1 == std::string::npos) continue;
+            const size_t tab2 = line.find('\t', tab1 + 1);
+            if (tab2 == std::string::npos) continue;
+
+            // Exception-free parsing (the project is built with -fno-exceptions).
+            const std::string spIdStr = line.substr(0, tab1);
+            const std::string sizeStr = line.substr(tab2 + 1);
+            char *endPtr = nullptr;
+            const unsigned long long spId = std::strtoull(spIdStr.c_str(), &endPtr, 10);
+            if (endPtr == spIdStr.c_str()) continue; // no parseable species id
+            const unsigned long long genomeSize = std::strtoull(sizeStr.c_str(), &endPtr, 10);
+            if (endPtr == sizeStr.c_str()) continue; // no parseable genome size
+            sp2genomeSize[static_cast<TaxID>(spId)] = static_cast<uint64_t>(genomeSize);
+        }
+    }
+    if (!anyOpened) {
+        std::cout << "Warning: could not open species2genomeSize.tsv in " << dbDir
+                  << " (or its " << SUBDB_DIR_NAME << " subdirectories);"
+                  << " genome-size-based metrics will be skipped." << std::endl;
+    }
+    return sp2genomeSize;
 }
 
 
