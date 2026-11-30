@@ -38,6 +38,13 @@
 //                    E = W(1-(1-1/W)^n), and log10 of the uniform-placement
 //                    tail bound P(<= k windows) <= C(W,k) * (k/W)^n.
 //                    Needs a --kmer-pos DB and genome sizes.
+//   --macro-strong-cov <thr> : same occupancy restricted to strong reads
+//                    (score >= thr; span-normalized score for --seq-mode 3
+//                    records) plus strongVsAll = strongRatio / ratio. A true
+//                    species keeps strongVsAll near 1; a relative of a
+//                    database-absent organism keeps broad weak coverage while
+//                    its strong reads collapse into shared regions
+//                    (strongVsAll << 1). Implies the --macro-cov columns.
 
 namespace {
 
@@ -115,6 +122,8 @@ struct SpeciesMetrics {
     uint64_t uniqueTop = 0;    // reads where this species is the sole top (no tie)
     uint32_t lociReads = 0;    // credited reads with a locus (n)
     std::bitset<256> windows;  // distinct windows (locus >> 8) they occupy (k)
+    uint32_t strongLociReads = 0;    // strong credited reads with a locus
+    std::bitset<256> strongWindows;  // distinct windows their loci occupy
 };
 
 } // namespace
@@ -123,6 +132,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     LocalParameters &par = LocalParameters::getLocalInstance();
     par.tieRatio = 0.99;   // matches filter-candidates / classify-candidates
     par.inspectMacroCov = 0;
+    par.inspectMacroStrongCov = 0.0f;
     par.inspectAvgScore = 0;
     par.inspectUniqueRatio = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
@@ -144,9 +154,14 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         return 1;
     }
 
-    // No metric flag means "all metrics".
-    const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0 && par.inspectUniqueRatio == 0;
-    const bool doMacroCov = noFlag || par.inspectMacroCov != 0;
+    // No metric flag means "all metrics" (the strong stratification stays
+    // opt-in: it only makes sense with an explicit threshold).
+    const float strongThreshold = par.inspectMacroStrongCov;
+    const bool doStrongCov = strongThreshold > 0.0f;
+    const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
+                        && par.inspectUniqueRatio == 0 && !doStrongCov;
+    // The strong/all comparison needs the all-read occupancy as its baseline.
+    const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov;
     const bool doAvgScore = noFlag || par.inspectAvgScore != 0;
     const bool doUniqueRatio = noFlag || par.inspectUniqueRatio != 0;
     const float tieRatio = par.tieRatio;
@@ -210,6 +225,20 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 if (locus != 0) {
                     st.lociReads += 1;
                     st.windows.set(locus >> 8);
+                    if (doStrongCov) {
+                        // Long reads (--seq-mode 3, recorded in v3+ records) are
+                        // judged strong on the span-normalized score: idScore is
+                        // depressed by read regions the database cannot cover.
+                        const float strongScore = entry.seqMode == 3
+                            ? spanNormalizedScore(cand.idScore,
+                                                  static_cast<int>(entry.queryLength),
+                                                  static_cast<int>(cand.coveredSpan))
+                            : cand.idScore;
+                        if (strongScore >= strongThreshold) {
+                            st.strongLociReads += 1;
+                            st.strongWindows.set(locus >> 8);
+                        }
+                    }
                 }
             }
             ++withinMargin;
@@ -225,6 +254,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doAvgScore) out << "\tavgScore";
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio";
     if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
+    if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -260,18 +290,42 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             const auto gsIt = sp2genomeSize.find(internalId);
             const uint32_t n = st.lociReads;
             const int k = static_cast<int>(st.windows.count());
-            if (gsIt == sp2genomeSize.end() || gsIt->second == 0 || n == 0) {
+            const bool evaluable = !(gsIt == sp2genomeSize.end() || gsIt->second == 0 || n == 0);
+            double allRatio = -1.0; // all-read occupancy ratio; baseline for strongVsAll
+            if (!evaluable) {
                 // No genome size or no loci: occupancy is not evaluable.
                 out << '\t' << n << '\t' << k << "\t-\t-\t-\t-\t-";
             } else {
                 const int windowCnt = genomeWindowCount(gsIt->second);
                 const double W = static_cast<double>(windowCnt);
                 const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(n)));
+                allRatio = E > 0.0 ? static_cast<double>(k) / E : 0.0;
                 out << '\t' << n << '\t' << k << '\t' << windowCnt
                     << '\t' << E
                     << '\t' << static_cast<double>(k) / W
-                    << '\t' << (E > 0.0 ? static_cast<double>(k) / E : 0.0)
+                    << '\t' << allRatio
                     << '\t' << (windowCnt >= 2 ? breadthLog10P(windowCnt, k, n) : 0.0);
+            }
+            if (doStrongCov) {
+                const uint32_t sn = st.strongLociReads;
+                const int sk = static_cast<int>(st.strongWindows.count());
+                if (!evaluable || sn == 0) {
+                    out << '\t' << sn << '\t' << sk << "\t-\t-\t-\t-";
+                } else {
+                    const int windowCnt = genomeWindowCount(gsIt->second);
+                    const double W = static_cast<double>(windowCnt);
+                    const double sE = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(sn)));
+                    const double strongRatio = sE > 0.0 ? static_cast<double>(sk) / sE : 0.0;
+                    out << '\t' << sn << '\t' << sk
+                        << '\t' << sE
+                        << '\t' << strongRatio
+                        << '\t' << (windowCnt >= 2 ? breadthLog10P(windowCnt, sk, sn) : 0.0);
+                    if (allRatio > 0.0) {
+                        out << '\t' << strongRatio / allRatio;
+                    } else {
+                        out << "\t-";
+                    }
+                }
             }
         }
         out << '\n';

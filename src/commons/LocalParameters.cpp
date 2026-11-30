@@ -469,6 +469,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &inspectMacroCov,
                 "^[0-1]$"),
+        MACRO_STRONG_COV(MACRO_STRONG_COV_ID,
+                "--macro-strong-cov",
+                "inspect-candidates: strong-read score threshold for stratified occupancy (0 disables)",
+                "inspect-candidates: score threshold above which a credited read counts as strong (span-normalized score for --seq-mode 3 records). >0 adds the genome-window occupancy of strong reads and its comparison to the all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong reads collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
+                typeid(float),
+                (void *) &inspectMacroStrongCov,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         AVG_SCORE(AVG_SCORE_ID,
                 "--avg-score",
                 "inspect-candidates: report mean idScore over credited reads (0/1)",
@@ -928,6 +935,7 @@ LocalParameters::LocalParameters() :
     minEukContigLen = 0;
     covUseAllHits = 1;
     inspectMacroCov = 0;
+    inspectMacroStrongCov = 0.0f;
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
     // Superkingdom taxonomy id
@@ -1192,6 +1200,7 @@ LocalParameters::LocalParameters() :
     // read sets match what those commands would compute
     inspectCandidates.push_back(&TIE_RATIO);
     inspectCandidates.push_back(&MACRO_COV);
+    inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&AVG_SCORE);
     inspectCandidates.push_back(&UNIQUE_RATIO);
 

@@ -137,6 +137,7 @@ public:
     PARAMETER(MIN_UNIQUE_READS)
     // inspect-candidates: metric selection
     PARAMETER(MACRO_COV)
+    PARAMETER(MACRO_STRONG_COV)
     PARAMETER(AVG_SCORE)
     PARAMETER(UNIQUE_RATIO)
     PARAMETER(MIN_CLADE_COUNT)
@@ -292,6 +293,7 @@ public:
     int minStrongReads;    // filter-candidates (method 1): min strong reads to keep a species
     int minUniqueReads;    // filter-candidates (method 1): min unique-top reads to keep a species
     int inspectMacroCov;   // inspect-candidates: 1 = report genome-window occupancy (macroCov, k/E ratio, log10P)
+    float inspectMacroStrongCov; // inspect-candidates: strong-read score threshold; >0 adds strong-stratified occupancy + comparison to the all-read occupancy
     int inspectAvgScore;   // inspect-candidates: 1 = report mean idScore over credited reads
     int inspectUniqueRatio;// inspect-candidates: 1 = report unique-top counts and fraction
     int minCladeCount;
