@@ -16,6 +16,10 @@ int classifyCandidates(int argc, const char **argv, const Command& command) {
     par.storeKmerPos = 0;
     par.topSpecies = 0;
     par.mappingOutput = "";
+    // --exp-tiebreak gate defaults (parity with filter-candidates method 0)
+    par.minCount = 0;
+    par.minUniqueRatio = 0.0f;
+    par.minUniqueCount = 10;
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 

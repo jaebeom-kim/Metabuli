@@ -1155,6 +1155,171 @@ void Classifier::assignTaxonomy(const MatchType *matchList,
 
 }
 
+// --exp-tiebreak: score every candidate species over the reads it wins or ties
+// for the top -- exactly the tie structure chooseBestTaxonFromCandidates later
+// resolves (same --min-score/--max-evalue candidate filter, --score-mode, and
+// scaled tie margin) -- then gate the set with the filter-candidates method-0
+// thresholds (--min-avg-score, --min-count, --min-unique-ratio with the
+// --min-unique-count exemption, --min-breadth-ratio with the log10P guard).
+// Survivors are ORed into the priority lookup as "true" species, so a read tie
+// mixing true and other species resolves among the true members only. Unlike
+// filter-candidates nothing is removed: a read whose tie set is entirely
+// non-true keeps its normal (LCA) classification. Single pass: since no species
+// is removed, read-level tie sets never reshuffle, so no fixpoint iteration is
+// needed (the gates see the same crediting classification will use).
+void Classifier::buildTrueSpeciesTieLookup(
+    CandidateDBReader &candidateReader,
+    size_t entryCount,
+    std::vector<uint8_t> &priorityTaxonLookup)
+{
+    const float minAvgScore = par.minAvgScore;
+    const uint64_t minCount = par.minCount < 0 ? 0 : static_cast<uint64_t>(par.minCount);
+    const float minUniqueRatio = par.minUniqueRatio;
+    const uint64_t minUniqueCount = par.minUniqueCount < 0 ? 0 : static_cast<uint64_t>(par.minUniqueCount);
+    const float minBreadthRatio = par.minBreadthRatio;
+    constexpr double BREADTH_LOG10P_GUARD = -4.0; // same significance guard as filter-candidates
+    const bool useEvalueFilter = par.maxEValue > 0;
+    const float logMaxEValue = useEvalueFilter ? std::log(par.maxEValue) : 0.0f;
+
+    std::cout << "Tie-break experiment   : gating candidate species into a 'true' set" << std::endl;
+    std::cout << "Min. average score     : " << minAvgScore
+              << (minAvgScore <= 0.0f ? " (score gate disabled)" : "") << std::endl;
+    std::cout << "Min. top-hit reads     : " << minCount
+              << (minCount == 0 ? " (count gate disabled)" : "") << std::endl;
+    std::cout << "Min. unique-top ratio  : " << minUniqueRatio
+              << (minUniqueRatio <= 0.0f ? " (uniqueness gate disabled)" : "") << std::endl;
+    if (minUniqueRatio > 0.0f) {
+        std::cout << "Min. reads for uniq gate: " << minUniqueCount
+                  << " (species with fewer top hits are exempt)" << std::endl;
+    }
+    std::cout << "Min. breadth ratio     : " << minBreadthRatio
+              << (minBreadthRatio <= 0.0f ? " (breadth gate disabled)" : " (with log10P < -4)") << std::endl;
+
+    struct TrueGateStats {
+        double scoreSum = 0.0;     // idScore sum over credited reads
+        uint64_t count = 0;        // reads won or tied for the top
+        uint64_t uniqueCount = 0;  // reads won as the sole top (no tie)
+        uint32_t lociReads = 0;    // credited reads with a locus (n)
+        std::bitset<256> windows;  // distinct genome windows they occupy (k)
+    };
+    std::unordered_map<TaxID, TrueGateStats> stats;
+
+    CandidateDBEntry entry;
+    for (size_t i = 0; i < entryCount; ++i) {
+        if (!candidateReader.getByIndex(i, entry, 0)) {
+            continue;
+        }
+        // Best accepted candidate, mirroring chooseBestTaxonFromCandidates.
+        MatchScore bestSpScore;
+        size_t meaningfulSpecies = 0;
+        bool haveBest = false;
+        for (const SpeciesCandidate &candidate : entry.candidates) {
+            if (candidate.idScore < par.minScore
+                || (useEvalueFilter && candidate.logE > logMaxEValue)) {
+                continue;
+            }
+            if (candidate.idScore > 0.0f) {
+                meaningfulSpecies++;
+            }
+            MatchScore score(candidate.idScore, candidate.subScore);
+            score.logE = candidate.logE;
+            if (score.isLargerThan(bestSpScore, par.scoreMode)) {
+                bestSpScore = score;
+                haveBest = true;
+            }
+        }
+        if (meaningfulSpecies == 0 || !haveBest) {
+            continue; // classification would return unclassified
+        }
+
+        // Credit the top hit plus any near-tie above the scaled margin.
+        const MatchScore tieThreshold = bestSpScore * tieMarginFactor(bestSpScore.idScore, par.tieRatio);
+        TaxID topSp = 0;
+        size_t withinMargin = 0;
+        for (const SpeciesCandidate &candidate : entry.candidates) {
+            if (candidate.idScore < par.minScore
+                || (useEvalueFilter && candidate.logE > logMaxEValue)) {
+                continue;
+            }
+            MatchScore score(candidate.idScore, candidate.subScore);
+            score.logE = candidate.logE;
+            if (!score.isLargerThan(tieThreshold, par.scoreMode)) {
+                continue;
+            }
+            TrueGateStats &st = stats[candidate.speciesId];
+            st.scoreSum += candidate.idScore;
+            st.count += 1;
+            const uint16_t locus = coverageLocus(candidate.kmerPositions);
+            if (locus != 0) {
+                st.lociReads += 1;
+                st.windows.set(locus >> 8);
+            }
+            topSp = candidate.speciesId;
+            ++withinMargin;
+        }
+        if (withinMargin == 1) {
+            stats[topSp].uniqueCount += 1;
+        }
+    }
+
+    std::unordered_map<TaxID, uint64_t> sp2gs;
+    if (minBreadthRatio > 0.0f) {
+        sp2gs = loadSpeciesGenomeSizes(dbDir);
+    }
+
+    if (priorityTaxonLookup.empty()) {
+        priorityTaxonLookup.assign(static_cast<size_t>(taxonomy->getMaxTaxID()) + 1, 0);
+    }
+    size_t kept = 0, rejectedByScore = 0, rejectedByCount = 0;
+    size_t rejectedByUniqueness = 0, rejectedByBreadth = 0;
+    for (const auto &speciesStats : stats) {
+        const TaxID sp = speciesStats.first;
+        const TrueGateStats &st = speciesStats.second;
+        const double avg = st.scoreSum / static_cast<double>(st.count);
+        if (minAvgScore > 0.0f && avg < static_cast<double>(minAvgScore)) {
+            ++rejectedByScore;
+            continue;
+        }
+        if (minCount > 0 && st.count < minCount) {
+            ++rejectedByCount;
+            continue;
+        }
+        if (minUniqueRatio > 0.0f && st.count >= minUniqueCount) {
+            const double uniqueFraction = static_cast<double>(st.uniqueCount) / static_cast<double>(st.count);
+            if (uniqueFraction < static_cast<double>(minUniqueRatio)) {
+                ++rejectedByUniqueness;
+                continue;
+            }
+        }
+        if (minBreadthRatio > 0.0f && st.lociReads > 0) {
+            const auto gsIt = sp2gs.find(sp);
+            if (gsIt != sp2gs.end() && gsIt->second > 0) {
+                const int windowCnt = genomeWindowCount(gsIt->second);
+                if (windowCnt >= 2) {
+                    const double W = static_cast<double>(windowCnt);
+                    const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(st.lociReads)));
+                    const int k = static_cast<int>(st.windows.count());
+                    const double ratio = E > 0.0 ? static_cast<double>(k) / E : 1.0;
+                    if (ratio < static_cast<double>(minBreadthRatio)
+                        && breadthLog10P(windowCnt, k, st.lociReads) < BREADTH_LOG10P_GUARD) {
+                        ++rejectedByBreadth;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (sp >= 0 && static_cast<size_t>(sp) < priorityTaxonLookup.size()) {
+            priorityTaxonLookup[sp] = 1;
+            ++kept;
+        }
+    }
+    std::cout << "'True' species         : " << kept << " of " << stats.size()
+              << " candidate species (rejected: score " << rejectedByScore
+              << ", count " << rejectedByCount
+              << ", uniqueness " << rejectedByUniqueness
+              << ", breadth " << rejectedByBreadth << ")" << std::endl;
+}
+
 template <typename MatchType>
 bool Classifier::assignTaxonomyFromCandidateDB(
     const std::string &candidateDb,
@@ -1186,12 +1351,16 @@ bool Classifier::assignTaxonomyFromCandidateDB(
         }
     }
 
+    std::vector<uint8_t> priorityTaxonLookup = Taxonomer<MatchType>::makePriorityTaxonLookup(par, taxonomy);
+    if (par.expTieBreak && entryCount > 0) {
+        buildTrueSpeciesTieLookup(candidateReader, entryCount, priorityTaxonLookup);
+    }
+
     time_t beforeAnalyze = time(nullptr);
     std::cout << "Candidate DB analysis : " << std::flush;
     queryList.clear();
     queryList.resize(entryCount);
 
-    std::vector<uint8_t> priorityTaxonLookup = Taxonomer<MatchType>::makePriorityTaxonLookup(par, taxonomy);
     TaxonomyWrapper *localTaxonomy = taxonomy;
     const MetamerPattern *localMetamerPattern = metamerPattern;
 #ifdef OPENMP
@@ -1302,7 +1471,9 @@ bool Classifier::classifyCandidates(const std::string &candidateDb)
         reporter->writeReportFile(processedReadCnt, cladeCounts, avgScores, ReportType::Default);
     }
 
-    if (par.minAvgScore > 0) {
+    // With --exp-tiebreak, --min-avg-score is a true-species gate threshold
+    // (buildTrueSpeciesTieLookup), not a report filter: skip the .filtered output.
+    if (par.minAvgScore > 0 && !par.expTieBreak) {
         const string classificationFileName = reporter->getClassificationFileName();
         const string filteredClassificationFileName = classificationFileName + ".filtered";
         reporter->filterClassificationFile(

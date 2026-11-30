@@ -35,6 +35,8 @@
 #define BufferSize 16'777'216 //16 * 1024 * 1024 // 16 M
 using namespace std;
 
+class CandidateDBReader;
+
 
 
 
@@ -117,6 +119,14 @@ protected:
         const string &classificationFileName,
         unordered_map<TaxID, unsigned int> &classificationCounts,
         unordered_map<TaxID, double> &cladeScoreSums);
+
+    // classify-candidates --exp-tiebreak: gate candidate species into a "true"
+    // set with the filter-candidates method-0 thresholds and OR them into the
+    // priority lookup, so true-vs-other read ties resolve toward true species.
+    void buildTrueSpeciesTieLookup(
+        CandidateDBReader &candidateReader,
+        size_t entryCount,
+        std::vector<uint8_t> &priorityTaxonLookup);
 
     void parseSp2GenomeSize() {
         bool anyOpened = false;

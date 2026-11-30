@@ -385,6 +385,13 @@ LocalParameters::LocalParameters() :
                  typeid(std::string),
                  (void *) &queryFile,
                  "^.*$"),
+        EXP_TIEBREAK(EXP_TIEBREAK_ID,
+                 "--exp-tiebreak",
+                 "Experiment: break true-vs-other species ties toward gated 'true' species (classify-candidates)",
+                 "classify-candidates experiment: before classification, score every candidate species over the reads it wins or ties for the top (same crediting as classification) and gate the set with --min-avg-score, --min-count, --min-unique-ratio (with --min-unique-count exemption), and --min-breadth-ratio. Species passing every active gate form the 'true' set; the rest are 'relatives'. A read whose tie set mixes true and relative species is resolved among the true members only (single survivor: that species; several: their LCA). Ties entirely within one group keep the normal LCA. Unlike filter-candidates nothing is removed: reads whose candidates are all relatives still classify normally. 0: off, 1: on",
+                 typeid(int),
+                 (void *) &expTieBreak,
+                 "^[0-1]$"),
         MIN_AVG_SCORE(MIN_AVG_SCORE_ID,
                 "--min-avg-score",
                 "Min. average score for classification",
@@ -946,6 +953,7 @@ LocalParameters::LocalParameters() :
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
     minBreadthRatio = 0.0f;
+    expTieBreak = 0;
     // Superkingdom taxonomy id
     virusTaxId = 10239;
     bacteriaTaxId = 2;
@@ -1146,6 +1154,13 @@ LocalParameters::LocalParameters() :
     classifyCandidates.push_back(&DB_TOTAL_LENGTH);
     classifyCandidates.push_back(&UNCLASSIFIED);
     classifyCandidates.push_back(&QUERY_FILE);
+    // Experiment: gated "true" species win true-vs-other ties. The gate reuses
+    // filter-candidates' method-0 thresholds, but nothing is removed.
+    classifyCandidates.push_back(&EXP_TIEBREAK);
+    classifyCandidates.push_back(&MIN_COUNT);
+    classifyCandidates.push_back(&MIN_UNIQUE_RATIO);
+    classifyCandidates.push_back(&MIN_UNIQUE_COUNT);
+    classifyCandidates.push_back(&MIN_BREADTH_RATIO);
 
     // create-candidates (generates the species-candidate DB only)
     createCandidates.push_back(&PARAM_THREADS);

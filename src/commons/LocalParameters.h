@@ -120,6 +120,7 @@ public:
     PARAMETER(MAPPING_OUTPUT)
     PARAMETER(UNCLASSIFIED)
     PARAMETER(QUERY_FILE)
+    PARAMETER(EXP_TIEBREAK)
 
     // classify || refine-report
     PARAMETER(MIN_AVG_SCORE)
@@ -281,6 +282,7 @@ public:
     std::string mappingOutput;
     int unclassified = 0;      // --unclassified: also write out the reads left unclassified
     std::string queryFile;     // --query-file: original FASTA/Q read file(s) for --unclassified with classify-candidates
+    int expTieBreak;           // classify-candidates experiment: gate species into a "true" set (--min-avg-score/--min-unique-ratio/--min-breadth-ratio etc.) and resolve true-vs-other read ties toward the true species
     bool candidateOnly; // create-candidates: write species-candidate DB and skip classification
     float minAvgScore;
     float minAdjEvenness;  // filter-candidates: remove species with adjustedEvenness below this
