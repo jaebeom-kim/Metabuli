@@ -250,6 +250,12 @@ void Taxonomer<MatchType>::chooseBestTaxonFromCandidates(
         }
     }
 
+    // Genuine sole winner: the tie set held exactly one species BEFORE any
+    // priority/--exp-tiebreak restriction. A read whose mixed tie was resolved
+    // to one species below is neither an LCA read nor a sole winner, and is
+    // excluded from the breadth statistics.
+    const bool soleTop = maxSpecies.size() == 1;
+
     const std::vector<uint8_t> &priorityLookup = *priorityTaxonLookup;
     if (maxSpecies.size() > 1 && !priorityLookup.empty()) {
         tempPrioritySpecies.clear();
@@ -317,6 +323,14 @@ void Taxonomer<MatchType>::chooseBestTaxonFromCandidates(
         for (const uint16_t pos : selectedCandidate.kmerPositions) {
             if (bins[pos] < 255) {
                 bins[pos]++;
+            }
+        }
+        // Breadth: genuine sole winners only, one locus per read.
+        if (soleTop) {
+            const uint16_t locus = coverageLocus(selectedCandidate.kmerPositions);
+            if (locus != 0) {
+                sp2lociReads[selectedCandidate.speciesId] += 1;
+                sp2breadthWindows[selectedCandidate.speciesId].set(locus >> 8);
             }
         }
     }
@@ -406,16 +420,31 @@ void Taxonomer<MatchType>::chooseBestTaxon(
         auto & speciesBins = sp2coverage[speciesScore.taxId];
         if (speciesBins.empty()) { speciesBins.resize(65536, 0); }
         uint8_t * bins = speciesBins.data();
+        breadthPositions.clear(); // read's positions for its one breadth locus
         for (size_t i = speciesScore.matchPathRange.first; i < speciesScore.matchPathRange.second; i ++) {
             const vector<const MatchType*> & currentChain = combinedMatchPaths[i].chain;
             for (size_t j = 0; j < currentChain.size(); j ++) {
-                const uint16_t binId = currentChain[j]->posId; 
+                const uint16_t binId = currentChain[j]->posId;
                 if (par.printLog) cout << binId << " ";
                 if (bins[binId] < 255) {
                     bins[binId]++;
                 }
+                breadthPositions.push_back(binId);
             }
                 if (par.printLog) cout << endl;
+        }
+        // Breadth: this path is only reached for a single winning species
+        // (LCA reads returned above), one coverageLocus per read.
+        if (!breadthPositions.empty()) {
+            std::sort(breadthPositions.begin(), breadthPositions.end());
+            breadthPositions.erase(
+                std::unique(breadthPositions.begin(), breadthPositions.end()),
+                breadthPositions.end());
+            const uint16_t locus = coverageLocus(breadthPositions);
+            if (locus != 0) {
+                sp2lociReads[speciesScore.taxId] += 1;
+                sp2breadthWindows[speciesScore.taxId].set(locus >> 8);
+            }
         }
     }
 

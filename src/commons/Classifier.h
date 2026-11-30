@@ -91,6 +91,10 @@ protected:
     unordered_map<TaxID, uint64_t> sp2genomeSize;
     unordered_map<TaxID, uint64_t> sp2totalReadLength;
     unordered_map<TaxID, vector<uint8_t>> sp2coverage_global;
+    // Breadth of genuine sole-winner reads (merged from the Taxonomers):
+    // occupied genome windows + one-locus-per-read counts (see Taxonomer).
+    unordered_map<TaxID, std::bitset<256>> sp2breadthWindows_global;
+    unordered_map<TaxID, uint64_t> sp2lociReads_global;
     unordered_map<TaxID, CovMetric> sp2covMetric;
     std::vector<double> C_LOG2_C;
 
@@ -153,6 +157,22 @@ protected:
 
     unordered_map<TaxID, TaxonCounts> getCladeCounts() {
         return taxonomy->getCladeCounts(taxCounts, taxonomy->getParentToChildren());
+    }
+
+    // Fill metric.breadthRatio (k/E over genuine sole-winner read loci; see
+    // CovMetric) from the merged breadth maps. Leaves -1 ('-' in the report)
+    // when the species has no sole-winner loci or no usable genome size.
+    void setBreadthRatio(TaxID spId, CovMetric &metric) {
+        const auto lociIt = sp2lociReads_global.find(spId);
+        const auto gsIt = sp2genomeSize.find(spId);
+        if (lociIt == sp2lociReads_global.end() || lociIt->second == 0
+            || gsIt == sp2genomeSize.end() || gsIt->second == 0) {
+            return;
+        }
+        metric.breadthRatio = breadthRatio(
+            genomeWindowCount(gsIt->second),
+            static_cast<int>(sp2breadthWindows_global[spId].count()),
+            lociIt->second);
     }
 
     void rollUpCoverageMetrics(

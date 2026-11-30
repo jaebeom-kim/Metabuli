@@ -1018,6 +1018,7 @@ void Classifier::classifyReadsWithPos() {
             sp2totalReadLength[spId],
             sp2genomeSize[spId]
         );
+        setBreadthRatio(spId, sp2covMetric[spId]);
     }
 
     rollUpCoverageMetrics(parentToChildren, cladeCounts, sp2covMetric, 1);
@@ -1135,6 +1136,13 @@ void Classifier::assignTaxonomy(const MatchType *matchList,
                         uint8_t* globalBins = sp2coverage_global[spId].data();
                         uint8_t* threadBins = localArray.data();
                         saturatingAddBins(globalBins, threadBins, 65536);
+                    }
+                }
+                for (auto& [spId, windows] : taxonomer.sp2breadthWindows) {
+                    #pragma omp critical(sp2coverage_merge)
+                    {
+                        sp2breadthWindows_global[spId] |= windows;
+                        sp2lociReads_global[spId] += taxonomer.sp2lociReads[spId];
                     }
                 }
             }
@@ -1409,6 +1417,13 @@ bool Classifier::assignTaxonomyFromCandidateDB(
                         saturatingAddBins(sp2coverage_global[spId].data(), localArray.data(), 65536);
                     }
                 }
+                for (auto& [spId, windows] : taxonomer.sp2breadthWindows) {
+                    #pragma omp critical(sp2coverage_merge)
+                    {
+                        sp2breadthWindows_global[spId] |= windows;
+                        sp2lociReads_global[spId] += taxonomer.sp2lociReads[spId];
+                    }
+                }
             }
         }
     }
@@ -1464,6 +1479,7 @@ bool Classifier::classifyCandidates(const std::string &candidateDb)
                 countIt->second.cladeCount,
                 sp2totalReadLength[spId],
                 sp2genomeSize[spId]);
+            setBreadthRatio(spId, sp2covMetric[spId]);
         }
         rollUpCoverageMetrics(parentToChildren, cladeCounts, sp2covMetric, 1);
         reporter->writeReportFile(processedReadCnt, cladeCounts, sp2covMetric, avgScores, ReportType::Default);
@@ -1865,18 +1881,20 @@ void Classifier::rollUpCoverageMetrics(
     double weightedUnifiedScore = 0.0;
     double weightedMacroCoverage = 0.0;
     uint64_t totalChildReads = 0;
+    double weightedBreadthRatio = 0.0;  // children with an evaluable breadth only
+    uint64_t breadthChildReads = 0;
 
     // 1. Recursively process all children FIRST (Post-order traversal)
     for (TaxID childID : childrenIt->second) {
         rollUpCoverageMetrics(parentToChildren, cladeCounts, allMetrics, childID);
-        
+
         // 2. Gather data for the weighted average
         auto countIt = cladeCounts.find(childID);
         auto metricIt = allMetrics.find(childID);
 
         if (countIt != cladeCounts.end() && metricIt != allMetrics.end()) {
             uint64_t reads = countIt->second.cladeCount;
-            
+
             // Only include children that actually have metrics and reads
             if (reads > 0) {
                 weightedEvenness += metricIt->second.evenness * reads;
@@ -1886,6 +1904,11 @@ void Classifier::rollUpCoverageMetrics(
                 weightedMacroCoverage += metricIt->second.macroCoverage * reads; // Assuming macro coverage is the same as coverage for weighting
 
                 totalChildReads += reads;
+
+                if (metricIt->second.breadthRatio >= 0.0) {
+                    weightedBreadthRatio += metricIt->second.breadthRatio * reads;
+                    breadthChildReads += reads;
+                }
             }
         }
     }
@@ -1898,10 +1921,13 @@ void Classifier::rollUpCoverageMetrics(
         parentMetric.adjustedEvenness = weightedAdjEvenness / static_cast<double>(totalChildReads);
         parentMetric.unifiedScore = weightedUnifiedScore / static_cast<double>(totalChildReads);
         parentMetric.macroCoverage = weightedMacroCoverage / static_cast<double>(totalChildReads);
-        
+        if (breadthChildReads > 0) {
+            parentMetric.breadthRatio = weightedBreadthRatio / static_cast<double>(breadthChildReads);
+        }
+
         // Save it to the map
         allMetrics[currentTaxID] = parentMetric;
-    } 
+    }
 }
 
 template bool Classifier::assignTaxonomyFromCandidateDB<Match>(

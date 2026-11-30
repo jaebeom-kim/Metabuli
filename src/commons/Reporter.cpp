@@ -771,7 +771,7 @@ void Reporter::writeReportFile(
         fp = fopen(reportFileName_em_reclassify.c_str(), "w");
     }
     
-    fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tevenness\tcoverage\tmacro_coverage\tadjusted_evenness\tunified_score\tavg_score\tname\n");
+    fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tevenness\tcoverage\tmacro_coverage\tadjusted_evenness\tunified_score\tbreadth_ratio\tavg_score\tname\n");
     writeReport(fp, cladeCounts, species2covMetrics, taxon2avgScore, numOfQuery);
     fclose(fp);
 
@@ -818,7 +818,7 @@ void Reporter::writeReport(
     
     if (taxID == 0) {
         if (cladeCount > 0) {
-            fprintf(FP, "%.4f\t%i\t%i\tno rank\t0\t-\t-\t-\t-\t-\t-\tunclassified\n",
+            fprintf(FP, "%.4f\t%i\t%i\tno rank\t0\t-\t-\t-\t-\t-\t-\t-\tunclassified\n",
                     100 * cladeCount / double(totalReads),
                     cladeCount, taxCount);
         }
@@ -840,8 +840,9 @@ void Reporter::writeReport(
             writeMetricOrDash(FP, evIt->second.macroCoverage);
             writeMetricOrDash(FP, evIt->second.adjustedEvenness);
             writeMetricOrDash(FP, evIt->second.unifiedScore);
+            writeMetricOrDash(FP, evIt->second.breadthRatio);
         } else {
-            fprintf(FP, "\t-\t-\t-\t-\t-");
+            fprintf(FP, "\t-\t-\t-\t-\t-\t-");
         }
 
         auto scoreIt = taxon2avgScore.find(taxID);
@@ -1015,18 +1016,20 @@ void Reporter::rollUpCoverageMetrics(
     double weightedUnifiedScore = 0.0;
     double weightedMacroCoverage = 0.0;
     uint64_t totalChildReads = 0;
+    double weightedBreadthRatio = 0.0;  // children with an evaluable breadth only
+    uint64_t breadthChildReads = 0;
 
     // 1. Recursively process all children FIRST (Post-order traversal)
     for (TaxID childID : childrenIt->second) {
         rollUpCoverageMetrics(parentToChildren, cladeCounts, allMetrics, childID);
-        
+
         // 2. Gather data for the weighted average
         auto countIt = cladeCounts.find(childID);
         auto metricIt = allMetrics.find(childID);
 
         if (countIt != cladeCounts.end() && metricIt != allMetrics.end()) {
             uint64_t reads = countIt->second.cladeCount;
-            
+
             // Only include children that actually have metrics and reads
             if (reads > 0) {
                 weightedEvenness += metricIt->second.evenness * reads;
@@ -1036,6 +1039,11 @@ void Reporter::rollUpCoverageMetrics(
                 weightedMacroCoverage += metricIt->second.macroCoverage * reads; // Assuming macro coverage is the same as coverage for weighting
 
                 totalChildReads += reads;
+
+                if (metricIt->second.breadthRatio >= 0.0) {
+                    weightedBreadthRatio += metricIt->second.breadthRatio * reads;
+                    breadthChildReads += reads;
+                }
             }
         }
     }
@@ -1048,8 +1056,11 @@ void Reporter::rollUpCoverageMetrics(
         parentMetric.adjustedEvenness = weightedAdjEvenness / static_cast<double>(totalChildReads);
         parentMetric.unifiedScore = weightedUnifiedScore / static_cast<double>(totalChildReads);
         parentMetric.macroCoverage = weightedMacroCoverage / static_cast<double>(totalChildReads);
-        
+        if (breadthChildReads > 0) {
+            parentMetric.breadthRatio = weightedBreadthRatio / static_cast<double>(breadthChildReads);
+        }
+
         // Save it to the map
         allMetrics[currentTaxID] = parentMetric;
-    } 
+    }
 }

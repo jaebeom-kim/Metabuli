@@ -99,6 +99,7 @@ private:
     vector<size_t> tiedIndices;
     vector<TaxID> tempPrioritySpecies;
     vector<size_t> tempPriorityIndices;
+    vector<uint16_t> breadthPositions; // scratch: a read's posIds for its breadth locus
 
     // getMatchPaths
     vector<bool> connectedToNext;
@@ -204,6 +205,11 @@ public:
 
     unordered_map<TaxID, vector<uint8_t>> sp2coverage;
     unordered_map<TaxID, uint64_t> sp2totalReadLength;
+    // Breadth of genuine sole-winner reads (tie set of exactly one species;
+    // wins by the priority/--exp-tiebreak restriction are excluded): one
+    // coverageLocus per read -> occupied genome windows + contributing reads.
+    unordered_map<TaxID, std::bitset<256>> sp2breadthWindows;
+    unordered_map<TaxID, uint64_t> sp2lociReads;
 
     Taxonomer(
         const LocalParameters & par, 

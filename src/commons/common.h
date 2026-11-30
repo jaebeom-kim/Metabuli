@@ -38,6 +38,13 @@ struct CovMetric {
     double adjustedEvenness;
     double unifiedScore;
     double macroCoverage;
+    // Genome-window breadth ratio (k/E, same formula as filter-candidates'
+    // --min-breadth-ratio gate) of reads classified as a genuine sole winner:
+    // one coverageLocus per read; reads resolved by the priority/--exp-tiebreak
+    // tie restriction are neither LCA nor sole winner and contribute nothing.
+    // Set by the report-building code, not computeCoverageMetric. -1 = not
+    // evaluable (printed as '-').
+    double breadthRatio = -1.0;
 };
 
 // Compute genome-coverage metrics for one species from its per-bin hit counts.
@@ -122,6 +129,19 @@ uint16_t coverageLocus(const std::vector<uint16_t> &positions);
 // occupancy count is unusable) and conservative at large n. Shared by
 // inspect-candidates reporting and filter-candidates' breadth gate.
 double breadthLog10P(int W, int k, uint32_t n);
+
+// Breadth ratio k/E: occupied windows k over the uniform-placement expectation
+// E = W(1 - (1 - 1/W)^n) for n one-locus-per-read loci in W windows. Same
+// formula as inspect-candidates' `ratio` column and filter-candidates'
+// --min-breadth-ratio gate. Returns -1 (not evaluable) when W < 2 or n == 0.
+inline double breadthRatio(int windowCnt, int occupiedWindows, uint64_t lociReads) {
+    if (windowCnt < 2 || lociReads == 0) {
+        return -1.0;
+    }
+    const double W = static_cast<double>(windowCnt);
+    const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(lociReads)));
+    return E > 0.0 ? static_cast<double>(occupiedWindows) / E : -1.0;
+}
 
 // Load speciesId -> genome size from species2genomeSize.tsv (col0 = speciesId,
 // col2 = genome size). The file sits next to each k-mer list: at the top level
