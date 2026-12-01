@@ -50,6 +50,16 @@
 //                    per-bin counts; computeCoverageMetric, the same formula as
 //                    the classify report's unified_score column). Needs a
 //                    --kmer-pos DB and genome sizes.
+//   --trim-breadth <N> : hot-window-trimmed breadth. Remove the N hottest
+//                    genome windows (by one-locus-per-read occupancy) and the
+//                    reads inside them, then re-evaluate the residual spread:
+//                    hotFrac (fraction of loci reads removed), trimmedRatio
+//                    (k'/E' over the remaining W-N windows), trimmedLog10P.
+//                    A conserved-region/repeat pile-up loses its breadth
+//                    entirely (hotFrac ~1), while a genuinely present
+//                    low-abundance species keeps a near-uniform residual
+//                    spread even after its conserved hot spots are removed.
+//                    Implies the --macro-cov columns. 0 disables.
 
 namespace {
 
@@ -59,6 +69,7 @@ struct SpeciesMetrics {
     uint64_t uniqueTop = 0;    // reads where this species is the sole top (no tie)
     uint32_t lociReads = 0;    // credited reads with a locus (n)
     std::bitset<256> windows;  // distinct windows (locus >> 8) they occupy (k)
+    std::vector<uint32_t> windowReads; // reads per window (trimmed breadth; lazily sized to 256)
     uint32_t strongLociReads = 0;    // strong credited reads with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
     std::vector<uint8_t> bins;       // full k-mer position histogram (unified score; lazily sized)
@@ -76,6 +87,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     par.inspectAvgScore = 0;
     par.inspectUniqueRatio = 0;
     par.inspectUnifiedScore = 0;
+    par.trimBreadth = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];
@@ -99,11 +111,13 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     // opt-in: it only makes sense with an explicit threshold).
     const float strongThreshold = par.inspectMacroStrongCov;
     const bool doStrongCov = strongThreshold > 0.0f;
+    const int trimBreadth = par.trimBreadth; // hottest windows to trim (0 = off)
+    const bool doTrimBreadth = trimBreadth > 0;
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
                         && par.inspectUniqueRatio == 0 && !doStrongCov
-                        && par.inspectUnifiedScore == 0;
+                        && par.inspectUnifiedScore == 0 && !doTrimBreadth;
     // The strong/all comparison needs the all-read occupancy as its baseline.
-    const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov;
+    const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov || doTrimBreadth;
     const bool doAvgScore = noFlag || par.inspectAvgScore != 0;
     const bool doUniqueRatio = noFlag || par.inspectUniqueRatio != 0;
     const bool doUnifiedScore = noFlag || par.inspectUnifiedScore != 0;
@@ -182,6 +196,12 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 if (locus != 0) {
                     st.lociReads += 1;
                     st.windows.set(locus >> 8);
+                    if (doTrimBreadth) {
+                        if (st.windowReads.empty()) {
+                            st.windowReads.resize(256, 0);
+                        }
+                        st.windowReads[locus >> 8] += 1;
+                    }
                     if (doStrongCov) {
                         // Long reads (--seq-mode 3, recorded in v3+ records) are
                         // judged strong on the span-normalized score: idScore is
@@ -213,6 +233,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
     if (doUnifiedScore) out << "\tunifiedScore";
+    if (doTrimBreadth) out << "\thotFrac\ttrimmedRatio\ttrimmedLog10P";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -293,6 +314,43 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             } else {
                 out << '\t' << computeCoverageMetric(
                     st.bins, st.binReads, st.binReadLen, gsIt->second).unifiedScore;
+            }
+        }
+        if (doTrimBreadth) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
+                                      ? genomeWindowCount(gsIt->second) : 0;
+            if (st.windowReads.empty() || st.lociReads == 0 || windowCnt < 2) {
+                out << "\t-\t-\t-"; // no loci or no usable genome size
+            } else {
+                // Trim the N hottest windows and the reads inside them, then
+                // re-evaluate the residual spread over the remaining windows.
+                std::vector<uint32_t> counts;
+                counts.reserve(64);
+                for (int w = 0; w < windowCnt && w < 256; ++w) {
+                    if (st.windowReads[w] > 0) counts.push_back(st.windowReads[w]);
+                }
+                std::sort(counts.begin(), counts.end(),
+                          [](uint32_t a, uint32_t b) { return a > b; });
+                const int trim = std::min<int>({trimBreadth,
+                                                static_cast<int>(counts.size()),
+                                                windowCnt - 2});
+                uint32_t trimmedReads = 0;
+                for (int i = 0; i < trim; ++i) trimmedReads += counts[i];
+                const uint32_t n2 = st.lociReads - trimmedReads;
+                const int k2 = static_cast<int>(counts.size()) - trim;
+                const int w2 = windowCnt - trim;
+                out << '\t' << static_cast<double>(trimmedReads) / static_cast<double>(st.lociReads);
+                if (n2 == 0) {
+                    // Everything lived in the trimmed hot windows: a pure
+                    // pile-up has no residual breadth.
+                    out << "\t0\t0";
+                } else {
+                    const double W2 = static_cast<double>(w2);
+                    const double E2 = W2 * (1.0 - std::pow(1.0 - 1.0 / W2, static_cast<double>(n2)));
+                    out << '\t' << (E2 > 0.0 ? static_cast<double>(k2) / E2 : 0.0)
+                        << '\t' << breadthLog10P(w2, k2, n2);
+                }
             }
         }
         out << '\n';

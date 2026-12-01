@@ -141,6 +141,7 @@ public:
     PARAMETER(MACRO_COV)
     PARAMETER(MACRO_STRONG_COV)
     PARAMETER(UNIFIED_SCORE)
+    PARAMETER(TRIM_BREADTH)
     PARAMETER(AVG_SCORE)
     PARAMETER(UNIQUE_RATIO)
     PARAMETER(MIN_CLADE_COUNT)
@@ -302,6 +303,7 @@ public:
     int inspectAvgScore;   // inspect-candidates: 1 = report mean idScore over credited reads
     int inspectUniqueRatio;// inspect-candidates: 1 = report unique-top counts and fraction
     int inspectUnifiedScore;// inspect-candidates: 1 = report unified score (2^H_obs / effective bins over the credited reads' k-mer position bins; same formula as the classify report)
+    int trimBreadth;       // inspect-candidates: trim the N hottest genome windows (and their reads) and report the residual breadth (hotFrac, trimmedRatio, trimmedLog10P); 0 disables
     int minCladeCount;
     float minCladeProportion;
     std::string outFilteredResults;

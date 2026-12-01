@@ -497,6 +497,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &inspectUnifiedScore,
                 "^[0-1]$"),
+        TRIM_BREADTH(TRIM_BREADTH_ID,
+                "--trim-breadth",
+                "inspect-candidates: hot-window-trimmed breadth (N hottest windows removed; 0 disables)",
+                "inspect-candidates: remove the N hottest genome windows (by one-locus-per-read occupancy) and the reads in them, then report the residual breadth: hotFrac (fraction of loci reads in the trimmed windows), trimmedRatio (k'/E' over the remaining W-N windows), trimmedLog10P. A conserved-region pile-up loses its breadth entirely (hotFrac near 1, no residual spread); a genuinely present low-abundance species keeps a uniform residual spread (trimmedRatio near 1). Requires the --macro-cov columns. 0 disables.",
+                typeid(int),
+                (void *) &trimBreadth,
+                "^[0-9]+$"),
         AVG_SCORE(AVG_SCORE_ID,
                 "--avg-score",
                 "inspect-candidates: report mean idScore over credited reads (0/1)",
@@ -960,6 +967,7 @@ LocalParameters::LocalParameters() :
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
     inspectUnifiedScore = 0;
+    trimBreadth = 0;
     minBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1234,6 +1242,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&MACRO_COV);
     inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&UNIFIED_SCORE);
+    inspectCandidates.push_back(&TRIM_BREADTH);
     inspectCandidates.push_back(&AVG_SCORE);
     inspectCandidates.push_back(&UNIQUE_RATIO);
 
