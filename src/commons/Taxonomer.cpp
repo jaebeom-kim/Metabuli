@@ -335,6 +335,20 @@ void Taxonomer<MatchType>::chooseBestTaxonFromCandidates(
         }
     }
 
+    // --exp-tiebreak: a read resolved to a species that failed the true-species
+    // gate (a "relative") keeps the read but only at genus resolution: classify
+    // it at the species' genus (nearest rank at or above genus if the lineage
+    // has no genus node). Coverage/breadth marking above stays with the species
+    // (same precedent as the --min-sp-score demotion below).
+    if (par.expTieBreak && !priorityLookup.empty()) {
+        const TaxID sp = selectedCandidate.speciesId;
+        if (sp < 0 || static_cast<size_t>(sp) >= priorityLookup.size() || priorityLookup[sp] == 0) {
+            const TaxID genusId = taxonomy->getTaxIdAtRank(sp, "genus");
+            query.classification = genusId != 0 ? genusId : sp;
+            return;
+        }
+    }
+
     taxCnt.clear();
     for (const auto &taxCount : selectedCandidate.taxCnt) {
         taxCnt[taxCount.first] = taxCount.second;
