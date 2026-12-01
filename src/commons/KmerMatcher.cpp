@@ -859,7 +859,7 @@ void KmerMatcher::filterCandidates(
         }
     }
 
-    const uint8_t hDistCutoff = static_cast<uint8_t>(min(static_cast<int>(minDist) * 2, kmerLen - 1));
+    const uint8_t hDistCutoff = static_cast<uint8_t>(max(min(static_cast<int>(minDist) * 2, kmerLen - 1), 1));
     for (size_t h = 0; h < numCandidates; h++) {
         if (hamPtr[h] <= hDistCutoff) {
             const uint16_t posId = static_cast<uint16_t>(candPtr[h].tInfo.pos);
