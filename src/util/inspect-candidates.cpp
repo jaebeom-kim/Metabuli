@@ -337,22 +337,6 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     st.bins, st.binReads, st.binReadLen, gsIt->second).unifiedScore;
             }
         }
-        if (doUniqueBreadth) {
-            const auto gsIt = sp2genomeSize.find(internalId);
-            const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
-                                      ? genomeWindowCount(gsIt->second) : 0;
-            const uint32_t un = st.uniqueLociReads;
-            const int uk = static_cast<int>(st.uniqueWindows.count());
-            if (un == 0 || windowCnt < 2) {
-                out << '\t' << un << '\t' << uk << "\t-\t-";
-            } else {
-                const double W = static_cast<double>(windowCnt);
-                const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(un)));
-                out << '\t' << un << '\t' << uk
-                    << '\t' << (E > 0.0 ? static_cast<double>(uk) / E : 0.0)
-                    << '\t' << breadthLog10P(windowCnt, uk, un);
-            }
-        }
         if (doTrimBreadth) {
             const auto gsIt = sp2genomeSize.find(internalId);
             const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
@@ -388,6 +372,22 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     out << '\t' << (E2 > 0.0 ? static_cast<double>(k2) / E2 : 0.0)
                         << '\t' << breadthLog10P(w2, k2, n2);
                 }
+            }
+        }
+        if (doUniqueBreadth) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
+                                      ? genomeWindowCount(gsIt->second) : 0;
+            const uint32_t un = st.uniqueLociReads;
+            const int uk = static_cast<int>(st.uniqueWindows.count());
+            if (un == 0 || windowCnt < 2) {
+                out << '\t' << un << '\t' << uk << "\t-\t-";
+            } else {
+                const double W = static_cast<double>(windowCnt);
+                const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(un)));
+                out << '\t' << un << '\t' << uk
+                    << '\t' << (E > 0.0 ? static_cast<double>(uk) / E : 0.0)
+                    << '\t' << breadthLog10P(windowCnt, uk, un);
             }
         }
         out << '\n';
