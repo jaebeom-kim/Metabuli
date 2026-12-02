@@ -1166,7 +1166,7 @@ void Classifier::assignTaxonomy(const MatchType *matchList,
 // --exp-tiebreak: score every candidate species over the reads it wins or ties
 // for the top -- exactly the tie structure chooseBestTaxonFromCandidates later
 // resolves (same --min-score/--max-evalue candidate filter, --score-mode, and
-// scaled tie margin) -- then gate the set with the filter-candidates method-0
+// scaled tie margin) -- then gate the set with the filter-candidates
 // thresholds (--min-avg-score, --min-count, --min-unique-ratio with the
 // --min-unique-count exemption, --min-breadth-ratio with the log10P guard).
 // Survivors are ORed into the priority lookup as "true" species, so a read tie

@@ -125,7 +125,7 @@ protected:
         unordered_map<TaxID, double> &cladeScoreSums);
 
     // classify-candidates --exp-tiebreak: gate candidate species into a "true"
-    // set with the filter-candidates method-0 thresholds and OR them into the
+    // set with the filter-candidates thresholds and OR them into the
     // priority lookup, so true-vs-other read ties resolve toward true species.
     void buildTrueSpeciesTieLookup(
         CandidateDBReader &candidateReader,

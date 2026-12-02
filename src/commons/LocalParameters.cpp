@@ -423,28 +423,42 @@ LocalParameters::LocalParameters() :
         MIN_COUNT(MIN_COUNT_ID,
                 "--min-count",
                 "Min. top-hit reads to keep a species (filter-candidates)",
-                "filter-candidates (method 0): remove candidate species with fewer than this many top-hit (winning) reads. 0 disables the count filter.",
+                "filter-candidates: remove candidate species with fewer than this many top-hit (winning) reads. 0 disables the count filter.",
                 typeid(int),
                 (void *) &minCount,
                 "^[0-9]+$"),
         MIN_UNIQUE_RATIO(MIN_UNIQUE_RATIO_ID,
                 "--min-unique-ratio",
                 "Min. unique-top fraction to keep a species (filter-candidates)",
-                "filter-candidates (method 0): remove candidate species whose unique-top reads (sole top within --tie-ratio) are less than this fraction of the reads it wins. Removes genome-subset 'shadow' species that are only ever tied with a true species. 0 disables it.",
+                "filter-candidates: remove candidate species whose unique-top reads (sole top within --tie-ratio) are less than this fraction of the reads it wins. Removes genome-subset 'shadow' species that are only ever tied with a true species. 0 disables it.",
                 typeid(float),
                 (void *) &minUniqueRatio,
                 "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
         MIN_UNIQUE_COUNT(MIN_UNIQUE_COUNT_ID,
                 "--min-unique-count",
                 "Min. top-hit reads before --min-unique-ratio applies (filter-candidates)",
-                "filter-candidates (method 0): only apply the --min-unique-ratio gate to species with at least this many top-hit reads. Species with fewer top hits are exempt (the unique fraction is unreliable on thin evidence) and decided by the other gates.",
+                "filter-candidates: only apply the --min-unique-ratio gate to species with at least this many top-hit reads. Species with fewer top hits are exempt (the unique fraction is unreliable on thin evidence) and decided by the other gates.",
                 typeid(int),
                 (void *) &minUniqueCount,
                 "^[0-9]+$"),
+        MIN_UNIQUE_TOP(MIN_UNIQUE_TOP_ID,
+                "--min-unique-top",
+                "Min. unique-top reads to keep a species (filter-candidates)",
+                "filter-candidates: remove candidate species with fewer than this many unique-top reads (reads it wins as the sole candidate within --tie-ratio). 0 disables it.",
+                typeid(int),
+                (void *) &minUniqueTop,
+                "^[0-9]+$"),
+        MIN_UNIQUE_BREADTH_RATIO(MIN_UNIQUE_BREADTH_RATIO_ID,
+                "--min-unique-breadth-ratio",
+                "Min. genome-window breadth of unique-top reads (filter-candidates)",
+                "filter-candidates: per species, one locus per unique-top read (sole winner within --tie-ratio) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (k/E) AND the deficit is statistically significant (log10 tail probability < -4). Asks whether the species' exclusive evidence spreads over its own genome; a shadow species whose unique reads pile into a few divergent regions fails it. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
+                typeid(float),
+                (void *) &minUniqueBreadthRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
                 "--min-breadth-ratio",
                 "Min. genome-window breadth of credited reads (filter-candidates)",
-                "filter-candidates (method 0): noise gate. Per species, one locus per credited read (top hit + within-margin ties) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (breadthRatio = k/E) AND the deficit is statistically significant (log10 tail probability < -4, so species with very few reads are never removed by this gate). Catches contamination-/shared-region-type species whose reads pile into a few genome regions. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
+                "filter-candidates: noise gate. Per species, one locus per credited read (top hit + within-margin ties) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (breadthRatio = k/E) AND the deficit is statistically significant (log10 tail probability < -4, so species with very few reads are never removed by this gate). Catches contamination-/shared-region-type species whose reads pile into a few genome regions. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
                 typeid(float),
                 (void *) &minBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -455,34 +469,6 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &dropEmptied,
                 "^[0-1]$"),
-        FILTER_METHOD(FILTER_METHOD_ID,
-                "--filter-method",
-                "filter-candidates method (0: score+coverage, 1: evidence+uniqueness)",
-                "filter-candidates: 0 = average score + genome coverage adjusted evenness; 1 = best-evidence + uniqueness (kept if either passes).",
-                typeid(int),
-                (void *) &filterMethod,
-                "^[0-1]$"),
-        MIN_STRONG_SCORE(MIN_STRONG_SCORE_ID,
-                "--min-strong-score",
-                "filter-candidates (method 1): per-read score counted as strong evidence",
-                "filter-candidates (method 1): a candidate read counts as strong evidence when its idScore is >= this value (0.0-1.0).",
-                typeid(float),
-                (void *) &minStrongScore,
-                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
-        MIN_STRONG_READS(MIN_STRONG_READS_ID,
-                "--min-strong-reads",
-                "filter-candidates (method 1): min strong reads to keep a species",
-                "filter-candidates (method 1): keep a species if it has at least this many strong-evidence reads.",
-                typeid(int),
-                (void *) &minStrongReads,
-                "^[0-9]+$"),
-        MIN_UNIQUE_READS(MIN_UNIQUE_READS_ID,
-                "--min-unique-reads",
-                "filter-candidates (method 1): min unique-top reads to keep a species",
-                "filter-candidates (method 1): keep a species if it is the unique top candidate for at least this many reads.",
-                typeid(int),
-                (void *) &minUniqueReads,
-                "^[0-9]+$"),
         MACRO_COV(MACRO_COV_ID,
                 "--macro-cov",
                 "inspect-candidates: report genome-window occupancy of credited reads (0/1)",
@@ -984,6 +970,8 @@ LocalParameters::LocalParameters() :
     trimBreadth = 0;
     uniqueBreadth = 0;
     minBreadthRatio = 0.0f;
+    minUniqueTop = 0;
+    minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
     virusTaxId = 10239;
@@ -1187,7 +1175,7 @@ LocalParameters::LocalParameters() :
     classifyCandidates.push_back(&UNCLASSIFIED);
     classifyCandidates.push_back(&QUERY_FILE);
     // Experiment: gated "true" species win true-vs-other ties. The gate reuses
-    // filter-candidates' method-0 thresholds, but nothing is removed.
+    // filter-candidates' thresholds, but nothing is removed.
     classifyCandidates.push_back(&EXP_TIEBREAK);
     classifyCandidates.push_back(&MIN_COUNT);
     classifyCandidates.push_back(&MIN_UNIQUE_RATIO);
@@ -1226,20 +1214,16 @@ LocalParameters::LocalParameters() :
 
     // filter-candidates (prune a species-candidate DB)
     filterCandidates.push_back(&PARAM_THREADS);
-    filterCandidates.push_back(&FILTER_METHOD);
-    // method 0: score + genome coverage
     filterCandidates.push_back(&MIN_AVG_SCORE);
     filterCandidates.push_back(&MIN_ADJ_EVENNESS);
     filterCandidates.push_back(&COV_USE_ALL_HITS);
     filterCandidates.push_back(&MIN_COUNT);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     filterCandidates.push_back(&MIN_UNIQUE_COUNT);
+    filterCandidates.push_back(&MIN_UNIQUE_TOP);
+    filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
-    // method 1: best-evidence + uniqueness
-    filterCandidates.push_back(&MIN_STRONG_SCORE);
-    filterCandidates.push_back(&MIN_STRONG_READS);
-    filterCandidates.push_back(&MIN_UNIQUE_READS);
     filterCandidates.push_back(&TIE_RATIO);
     // shared with classify-candidates: keep --tie-ratio/--min-score consistent
     // across the two steps so a species that survives filtering resolves the same

@@ -16,7 +16,7 @@ int classifyCandidates(int argc, const char **argv, const Command& command) {
     par.storeKmerPos = 0;
     par.topSpecies = 0;
     par.mappingOutput = "";
-    // --exp-tiebreak gate defaults (parity with filter-candidates method 0)
+    // --exp-tiebreak gate defaults (parity with filter-candidates)
     par.minCount = 0;
     par.minUniqueRatio = 0.0f;
     par.minUniqueCount = 10;

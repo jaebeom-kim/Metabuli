@@ -131,13 +131,10 @@ public:
     PARAMETER(MIN_COUNT)
     PARAMETER(MIN_UNIQUE_RATIO)
     PARAMETER(MIN_UNIQUE_COUNT)
+    PARAMETER(MIN_UNIQUE_TOP)
+    PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
     PARAMETER(MIN_BREADTH_RATIO)
     PARAMETER(DROP_EMPTIED)
-    // filter-candidates: filter method selection + best-evidence/uniqueness filter
-    PARAMETER(FILTER_METHOD)
-    PARAMETER(MIN_STRONG_SCORE)
-    PARAMETER(MIN_STRONG_READS)
-    PARAMETER(MIN_UNIQUE_READS)
     // inspect-candidates: metric selection
     PARAMETER(MACRO_COV)
     PARAMETER(MACRO_STRONG_COV)
@@ -292,15 +289,13 @@ public:
     float minAvgScore;
     float minAdjEvenness;  // filter-candidates: remove species with adjustedEvenness below this
     int covUseAllHits;     // filter-candidates: 1 = aggregate coverage over all candidate hits, 0 = top hit per read only
-    int minCount;          // filter-candidates (method 0): min top-hit reads to keep a species (0 = disabled)
-    float minUniqueRatio;  // filter-candidates (method 0): min unique-top fraction (uniqueTop/topReads) to keep a species (0 = disabled)
-    int minUniqueCount;    // filter-candidates (method 0): min top-hit reads before the --min-unique-ratio gate is applied (thin species are exempt)
-    float minBreadthRatio; // filter-candidates (method 0): remove species whose credited reads' genome-window occupancy is below this fraction of the uniform-placement expectation (noise gate; 0 = disabled; guarded by log10P < -4)
+    int minCount;          // filter-candidates: min top-hit reads to keep a species (0 = disabled)
+    float minUniqueRatio;  // filter-candidates: min unique-top fraction (uniqueTop/topReads) to keep a species (0 = disabled)
+    int minUniqueCount;    // filter-candidates: min top-hit reads before the --min-unique-ratio gate is applied (thin species are exempt)
+    int minUniqueTop;      // filter-candidates: min unique-top (sole winner) reads to keep a species (0 = disabled)
+    float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
+    float minBreadthRatio; // filter-candidates: remove species whose credited reads' genome-window occupancy is below this fraction of the uniform-placement expectation (noise gate; 0 = disabled; guarded by log10P < -4)
     int dropEmptied;       // filter-candidates: 1 = drop every read whose candidates are all removed; 0 (default) = keep multi-species reads at their higher-rank LCA, discard only reads uniquely mapped to a removed species
-    int filterMethod;      // filter-candidates: 0 = score+coverage, 1 = best-evidence+uniqueness
-    float minStrongScore;  // filter-candidates (method 1): per-read idScore counted as strong evidence
-    int minStrongReads;    // filter-candidates (method 1): min strong reads to keep a species
-    int minUniqueReads;    // filter-candidates (method 1): min unique-top reads to keep a species
     int inspectMacroCov;   // inspect-candidates: 1 = report genome-window occupancy (macroCov, k/E ratio, log10P)
     float inspectMacroStrongCov; // inspect-candidates: strong-read score threshold; >0 adds strong-stratified occupancy + comparison to the all-read occupancy
     int inspectAvgScore;   // inspect-candidates: 1 = report mean idScore over credited reads
