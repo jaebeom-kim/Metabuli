@@ -364,6 +364,13 @@ LocalParameters::LocalParameters() :
                  typeid(int),
                  (void *) &topSpecies,
                  "^[0-9]+$"),
+        MIN_SCORE_RATIO(MIN_SCORE_RATIO_ID,
+                 "--min-score-ratio",
+                 "Keep a below-tie candidate only if idScore >= ratio * top idScore (create-candidates)",
+                 "create-candidates: a candidate below the top tie set is stored only while its idScore is at least this fraction of the read's top idScore. The tie set itself is always stored. Prunes implausible low-score candidates that would otherwise anchor noise species in filtering/EM. 0 disables the relative floor.",
+                 typeid(float),
+                 (void *) &minScoreRatio,
+                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MAPPING_OUTPUT(MAPPING_OUTPUT_ID,
                  "--mapping-output",
                  "Binary output path for per-query species candidates",
@@ -496,6 +503,13 @@ LocalParameters::LocalParameters() :
                 "inspect-candidates: report the unified score (2^H / effective bins, where H is the Shannon entropy of the credited reads' k-mer position bin counts; same formula as the classify report's unified_score). Needs a --kmer-pos candidate DB and genome sizes. 0: off, 1: on",
                 typeid(int),
                 (void *) &inspectUnifiedScore,
+                "^[0-1]$"),
+        UNIQUE_BREADTH(UNIQUE_BREADTH_ID,
+                "--unique-breadth",
+                "inspect-candidates: breadth (k/E) of unique-top reads only",
+                "inspect-candidates: report the genome-window breadth of unique-top reads only (reads the species wins as the sole candidate within the tie margin): uniqLociReads, uniqWindows, uniqBreadthRatio (k/E), uniqLog10P. Excludes breadth borrowed via ties, so it asks whether the species' exclusive evidence spreads over its own genome. Implies the --macro-cov columns. 0: off, 1: on",
+                typeid(int),
+                (void *) &uniqueBreadth,
                 "^[0-1]$"),
         TRIM_BREADTH(TRIM_BREADTH_ID,
                 "--trim-breadth",
@@ -968,6 +982,7 @@ LocalParameters::LocalParameters() :
     inspectUniqueRatio = 0;
     inspectUnifiedScore = 0;
     trimBreadth = 0;
+    uniqueBreadth = 0;
     minBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -990,6 +1005,7 @@ LocalParameters::LocalParameters() :
     maxHdist = -1;
     minSSMatch = 0;
     tieRatio = 0;
+    minScoreRatio = 0.0f;
 
     // Database creation
     tinfoPath = "";
@@ -1202,6 +1218,7 @@ LocalParameters::LocalParameters() :
     createCandidates.push_back(&USE_ALL_MATCHES);
     createCandidates.push_back(&MAX_HDIST);
     createCandidates.push_back(&TOP_SPECIES);
+    createCandidates.push_back(&MIN_SCORE_RATIO);
     createCandidates.push_back(&MAX_SHIFT);
     createCandidates.push_back(&GAP_PENALTY);
     createCandidates.push_back(&SUB_DB_LIST);
@@ -1242,6 +1259,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&MACRO_COV);
     inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&UNIFIED_SCORE);
+    inspectCandidates.push_back(&UNIQUE_BREADTH);
     inspectCandidates.push_back(&TRIM_BREADTH);
     inspectCandidates.push_back(&AVG_SCORE);
     inspectCandidates.push_back(&UNIQUE_RATIO);

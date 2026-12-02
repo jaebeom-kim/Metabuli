@@ -117,6 +117,7 @@ public:
     PARAMETER(MAX_HDIST)
     PARAMETER(TIE_BRAKER)
     PARAMETER(TOP_SPECIES)
+    PARAMETER(MIN_SCORE_RATIO)
     PARAMETER(MAPPING_OUTPUT)
     PARAMETER(UNCLASSIFIED)
     PARAMETER(QUERY_FILE)
@@ -141,6 +142,7 @@ public:
     PARAMETER(MACRO_COV)
     PARAMETER(MACRO_STRONG_COV)
     PARAMETER(UNIFIED_SCORE)
+    PARAMETER(UNIQUE_BREADTH)
     PARAMETER(TRIM_BREADTH)
     PARAMETER(AVG_SCORE)
     PARAMETER(UNIQUE_RATIO)
@@ -281,6 +283,7 @@ public:
     int minAaMatchEuk;
     std::string priorityTaxa;
     int topSpecies;
+    float minScoreRatio;   // create-candidates: store a below-tie candidate only if its idScore >= this fraction of the read's top idScore (0 = no relative floor)
     std::string mappingOutput;
     int unclassified = 0;      // --unclassified: also write out the reads left unclassified
     std::string queryFile;     // --query-file: original FASTA/Q read file(s) for --unclassified with classify-candidates
@@ -304,6 +307,7 @@ public:
     int inspectUniqueRatio;// inspect-candidates: 1 = report unique-top counts and fraction
     int inspectUnifiedScore;// inspect-candidates: 1 = report unified score (2^H_obs / effective bins over the credited reads' k-mer position bins; same formula as the classify report)
     int trimBreadth;       // inspect-candidates: trim the N hottest genome windows (and their reads) and report the residual breadth (hotFrac, trimmedRatio, trimmedLog10P); 0 disables
+    int uniqueBreadth;     // inspect-candidates: 1 = report the breadth (k/E) of unique-top reads only (sole winner within the tie margin), excluding breadth borrowed via ties
     int minCladeCount;
     float minCladeProportion;
     std::string outFilteredResults;

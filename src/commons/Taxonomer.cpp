@@ -576,7 +576,17 @@ void Taxonomer<MatchType>::buildSpeciesCandidates(
            && sp2score[candidateIndices[tieCnt]].score.isLargerThan(tieThreshold, par.scoreMode)) {
         ++tieCnt;
     }
-    const size_t candidateLimit = std::min(candidateIndices.size(), tieCnt + static_cast<size_t>(par.topSpecies));
+    size_t candidateLimit = std::min(candidateIndices.size(), tieCnt + static_cast<size_t>(par.topSpecies));
+    // Relative score floor (--min-score-ratio): a below-tie candidate is stored
+    // only while its idScore is at least this fraction of the top idScore. The
+    // tie prefix is always kept; best-first order makes the floor a cut point.
+    if (par.minScoreRatio > 0.0f) {
+        const float scoreFloor = topScore.idScore * par.minScoreRatio;
+        while (candidateLimit > tieCnt
+               && sp2score[candidateIndices[candidateLimit - 1]].score.idScore < scoreFloor) {
+            --candidateLimit;
+        }
+    }
     query.speciesCandidates.reserve(candidateLimit);
     for (size_t candidateIdx = 0; candidateIdx < candidateLimit; ++candidateIdx) {
         const SpeciesScoreCandidate &candidate = sp2score[candidateIndices[candidateIdx]];

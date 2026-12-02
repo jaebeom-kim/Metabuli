@@ -50,6 +50,12 @@
 //                    per-bin counts; computeCoverageMetric, the same formula as
 //                    the classify report's unified_score column). Needs a
 //                    --kmer-pos DB and genome sizes.
+//   --unique-breadth : breadth of unique-top reads only (reads the species
+//                    wins as the sole candidate within the tie margin):
+//                    uniqLociReads, uniqWindows, uniqBreadthRatio (k/E),
+//                    uniqLog10P. Excludes breadth borrowed via ties, so it asks
+//                    whether the species' exclusive evidence spreads over its
+//                    own genome. Implies the --macro-cov columns.
 //   --trim-breadth <N> : hot-window-trimmed breadth. Remove the N hottest
 //                    genome windows (by one-locus-per-read occupancy) and the
 //                    reads inside them, then re-evaluate the residual spread:
@@ -70,6 +76,8 @@ struct SpeciesMetrics {
     uint32_t lociReads = 0;    // credited reads with a locus (n)
     std::bitset<256> windows;  // distinct windows (locus >> 8) they occupy (k)
     std::vector<uint32_t> windowReads; // reads per window (trimmed breadth; lazily sized to 256)
+    uint32_t uniqueLociReads = 0;    // unique-top reads with a locus
+    std::bitset<256> uniqueWindows;  // distinct windows their loci occupy
     uint32_t strongLociReads = 0;    // strong credited reads with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
     std::vector<uint8_t> bins;       // full k-mer position histogram (unified score; lazily sized)
@@ -88,6 +96,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     par.inspectUniqueRatio = 0;
     par.inspectUnifiedScore = 0;
     par.trimBreadth = 0;
+    par.uniqueBreadth = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];
@@ -113,11 +122,14 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     const bool doStrongCov = strongThreshold > 0.0f;
     const int trimBreadth = par.trimBreadth; // hottest windows to trim (0 = off)
     const bool doTrimBreadth = trimBreadth > 0;
+    const bool doUniqueBreadth = par.uniqueBreadth != 0;
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
                         && par.inspectUniqueRatio == 0 && !doStrongCov
-                        && par.inspectUnifiedScore == 0 && !doTrimBreadth;
+                        && par.inspectUnifiedScore == 0 && !doTrimBreadth
+                        && !doUniqueBreadth;
     // The strong/all comparison needs the all-read occupancy as its baseline.
-    const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov || doTrimBreadth;
+    const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov || doTrimBreadth
+                            || doUniqueBreadth;
     const bool doAvgScore = noFlag || par.inspectAvgScore != 0;
     const bool doUniqueRatio = noFlag || par.inspectUniqueRatio != 0;
     const bool doUnifiedScore = noFlag || par.inspectUnifiedScore != 0;
@@ -221,7 +233,15 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             ++withinMargin;
         }
         if (withinMargin == 1) {
-            stats[entry.candidates[0].speciesId].uniqueTop += 1;
+            SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
+            topSt.uniqueTop += 1;
+            if (doUniqueBreadth) {
+                const uint16_t locus = coverageLocus(entry.candidates[0].kmerPositions);
+                if (locus != 0) {
+                    topSt.uniqueLociReads += 1;
+                    topSt.uniqueWindows.set(locus >> 8);
+                }
+            }
         }
     }
     reader.close();
@@ -234,6 +254,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
     if (doUnifiedScore) out << "\tunifiedScore";
     if (doTrimBreadth) out << "\thotFrac\ttrimmedRatio\ttrimmedLog10P";
+    if (doUniqueBreadth) out << "\tuniqLociReads\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -314,6 +335,22 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             } else {
                 out << '\t' << computeCoverageMetric(
                     st.bins, st.binReads, st.binReadLen, gsIt->second).unifiedScore;
+            }
+        }
+        if (doUniqueBreadth) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
+                                      ? genomeWindowCount(gsIt->second) : 0;
+            const uint32_t un = st.uniqueLociReads;
+            const int uk = static_cast<int>(st.uniqueWindows.count());
+            if (un == 0 || windowCnt < 2) {
+                out << '\t' << un << '\t' << uk << "\t-\t-";
+            } else {
+                const double W = static_cast<double>(windowCnt);
+                const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(un)));
+                out << '\t' << un << '\t' << uk
+                    << '\t' << (E > 0.0 ? static_cast<double>(uk) / E : 0.0)
+                    << '\t' << breadthLog10P(windowCnt, uk, un);
             }
         }
         if (doTrimBreadth) {
