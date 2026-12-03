@@ -132,6 +132,7 @@ public:
     PARAMETER(MIN_UNIQUE_RATIO)
     PARAMETER(MIN_UNIQUE_COUNT)
     PARAMETER(MIN_UNIQUE_TOP)
+    PARAMETER(MIN_UNIQUE_AVG_SCORE)
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
     PARAMETER(MIN_BREADTH_RATIO)
     PARAMETER(DROP_EMPTIED)
@@ -293,6 +294,7 @@ public:
     float minUniqueRatio;  // filter-candidates: min unique-top fraction (uniqueTop/topReads) to keep a species (0 = disabled)
     int minUniqueCount;    // filter-candidates: min top-hit reads before the --min-unique-ratio gate is applied (thin species are exempt)
     int minUniqueTop;      // filter-candidates: min unique-top (sole winner) reads to keep a species (0 = disabled)
+    float minUniqueAvgScore; // filter-candidates: min mean idScore of unique-top reads (anchor quality; 0 = disabled; species with no unique reads are not evaluable)
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
     float minBreadthRatio; // filter-candidates: remove species whose credited reads' genome-window occupancy is below this fraction of the uniform-placement expectation (noise gate; 0 = disabled; guarded by log10P < -4)
     int dropEmptied;       // filter-candidates: 1 = drop every read whose candidates are all removed; 0 (default) = keep multi-species reads at their higher-rank LCA, discard only reads uniquely mapped to a removed species

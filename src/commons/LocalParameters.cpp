@@ -448,6 +448,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &minUniqueTop,
                 "^[0-9]+$"),
+        MIN_UNIQUE_AVG_SCORE(MIN_UNIQUE_AVG_SCORE_ID,
+                "--min-unique-avg-score",
+                "Min. mean idScore of unique-top reads (filter-candidates)",
+                "filter-candidates: remove candidate species whose unique-top reads (sole winner within --tie-ratio) have a mean idScore below this value. Catches species whose credited average is propped up by high-scoring ties while their exclusive evidence is junk -- exactly the species EM cannot remove (unique reads anchor them). Species with no unique-top reads are not evaluable here. 0 disables.",
+                typeid(float),
+                (void *) &minUniqueAvgScore,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_UNIQUE_BREADTH_RATIO(MIN_UNIQUE_BREADTH_RATIO_ID,
                 "--min-unique-breadth-ratio",
                 "Min. genome-window breadth of unique-top reads (filter-candidates)",
@@ -971,6 +978,7 @@ LocalParameters::LocalParameters() :
     uniqueBreadth = 0;
     minBreadthRatio = 0.0f;
     minUniqueTop = 0;
+    minUniqueAvgScore = 0.0f;
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1221,6 +1229,7 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     filterCandidates.push_back(&MIN_UNIQUE_COUNT);
     filterCandidates.push_back(&MIN_UNIQUE_TOP);
+    filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);

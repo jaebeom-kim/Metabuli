@@ -96,6 +96,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     const uint64_t minUniqueCount = par.minUniqueCount < 0 ? 0 : static_cast<uint64_t>(par.minUniqueCount); // min top hits before the ratio gate applies
     const float minBreadthRatio = par.minBreadthRatio; // noise gate: min k/E window breadth of credited reads (0 disables)
     const uint64_t minUniqueTop = par.minUniqueTop < 0 ? 0 : static_cast<uint64_t>(par.minUniqueTop); // min sole-winner reads (0 disables)
+    const float minUniqueAvgScore = par.minUniqueAvgScore; // min mean idScore of sole-winner reads (0 disables)
     const float minUniqueBreadthRatio = par.minUniqueBreadthRatio; // min k/E breadth of unique-top reads (0 disables)
     // Significance guard for the breadth gate: a species is only removed when its
     // window deficit is also statistically significant, so species with very few
@@ -114,6 +115,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     }
     std::cout << "Min. unique-top reads  : " << minUniqueTop
               << (minUniqueTop == 0 ? " (unique-top count filter disabled)" : "") << std::endl;
+    std::cout << "Min. unique avg score  : " << minUniqueAvgScore
+              << (minUniqueAvgScore <= 0.0f ? " (unique-score gate disabled)" : "") << std::endl;
     std::cout << "Min. unique breadth    : " << minUniqueBreadthRatio
               << (minUniqueBreadthRatio <= 0.0f ? " (unique-breadth gate disabled)" : " (with log10P < -4)") << std::endl;
     std::cout << "Min. adjusted evenness : " << minAdjEvenness
@@ -155,11 +158,13 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::unordered_map<TaxID, double> speciesScoreSum;
     std::unordered_map<TaxID, uint64_t> speciesScoreCount;
     std::unordered_map<TaxID, uint64_t> speciesUniqueCount; // reads where sp is the sole top (no tie)
+    std::unordered_map<TaxID, double> speciesUniqueScoreSum; // idScore sum over those sole-winner reads
     // Unique-top breadth (--min-unique-breadth-ratio): one locus per sole-winner read.
     std::unordered_map<TaxID, uint32_t> speciesUniqueLoci;
     std::unordered_map<TaxID, std::bitset<256>> speciesUniqueWindows;
     size_t removedByScore = 0, removedByCount = 0, removedByNoReads = 0, removedByEvenness = 0, removedByUniqueRatio = 0;
     size_t removedByBreadth = 0, removedByUniqueTop = 0, removedByUniqueBreadth = 0;
+    size_t removedByUniqueAvg = 0;
     size_t scoreRounds = 0, coverageRounds = 0, breadthRounds = 0;
 
     // Iterate to a fixpoint: reassign each read to its best surviving candidate,
@@ -172,6 +177,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             speciesScoreSum.clear();
             speciesScoreCount.clear();
             speciesUniqueCount.clear();
+            speciesUniqueScoreSum.clear();
             speciesUniqueLoci.clear();
             speciesUniqueWindows.clear();
             for (const std::vector<CandidateHit> &r : reads) {
@@ -208,6 +214,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                 // never uniquely -> a near-zero unique fraction flags it.
                 if (withinMargin == 1) {
                     speciesUniqueCount[topSp] += 1;
+                    speciesUniqueScoreSum[topSp] += bestScore;
                     if (minUniqueBreadthRatio > 0.0f && topLocus != 0) {
                         speciesUniqueLoci[topSp] += 1;
                         speciesUniqueWindows[topSp].set(topLocus >> 8);
@@ -256,6 +263,23 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                         toRemove.push_back(sp);
                         ++removedByUniqueTop;
                         continue;
+                    }
+                }
+                // Anchor quality: the mean idScore of the reads this species wins as
+                // the sole candidate. High-scoring ties cannot prop this up, so a
+                // species whose only exclusive evidence is junk fails here even when
+                // its credited average passes. Batch-safe: removals only convert
+                // high-scoring ties into unique reads, so a survivor's unique average
+                // can only rise in later rounds. Not evaluable without unique reads.
+                if (minUniqueAvgScore > 0.0f) {
+                    const auto uIt = speciesUniqueCount.find(sp);
+                    if (uIt != speciesUniqueCount.end() && uIt->second > 0) {
+                        const double uniqueAvg = speciesUniqueScoreSum[sp] / static_cast<double>(uIt->second);
+                        if (uniqueAvg < static_cast<double>(minUniqueAvgScore)) {
+                            toRemove.push_back(sp);
+                            ++removedByUniqueAvg;
+                            continue;
+                        }
                     }
                 }
                 // Unique-top breadth: does the species' exclusive evidence spread over
@@ -442,6 +466,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::cout << "Species removed (count)     : " << removedByCount << std::endl;
     std::cout << "Species removed (uniqueness): " << removedByUniqueRatio << std::endl;
     std::cout << "Species removed (unique-top): " << removedByUniqueTop << std::endl;
+    std::cout << "Species removed (uniq-score): " << removedByUniqueAvg << std::endl;
     std::cout << "Species removed (uniq-breadth): " << removedByUniqueBreadth << std::endl;
     std::cout << "Species removed (no reads)  : " << removedByNoReads << std::endl;
     std::cout << "Species removed (breadth)   : " << removedByBreadth << std::endl;
@@ -494,6 +519,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     par.minUniqueCount = 10;
     par.minBreadthRatio = 0.0f; // noise gate off by default; 0.2 verified safe on benchmark data
     par.minUniqueTop = 0;
+    par.minUniqueAvgScore = 0.0f;
     par.minUniqueBreadthRatio = 0.0f;
     par.dropEmptied = 0;
     par.tieRatio = 0.99;   // matches setClassifyDefaults (classify-candidates)
