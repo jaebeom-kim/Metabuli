@@ -30,7 +30,10 @@
 //
 // Metric groups are selected by flags; with no flag, all are computed:
 //   --avg-score    : credited reads and their mean idScore
-//   --unique-ratio : unique-top reads (no tie) and their fraction of credited reads
+//   --unique-ratio : unique-top reads (no tie), their fraction of credited
+//                    reads, and their mean idScore (uniqueAvgScore; the score a
+//                    species' sole-winner reads actually carry -- the report's
+//                    species-level avg_score tracks this, not the credited avg)
 //   --macro-cov    : genome-window occupancy of one locus per credited read
 //                    (coverageLocus of the candidate's k-mer position bins):
 //                    n (reads with a locus), k (distinct windows, locus >> 8),
@@ -73,6 +76,7 @@ struct SpeciesMetrics {
     uint64_t reads = 0;        // credited reads (top hit + within-margin ties)
     double scoreSum = 0.0;     // idScore sum over credited reads
     uint64_t uniqueTop = 0;    // reads where this species is the sole top (no tie)
+    double uniqueScoreSum = 0.0; // idScore sum over those unique-top reads
     uint32_t lociReads = 0;    // credited reads with a locus (n)
     std::bitset<256> windows;  // distinct windows (locus >> 8) they occupy (k)
     std::vector<uint32_t> windowReads; // reads per window (trimmed breadth; lazily sized to 256)
@@ -235,6 +239,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         if (withinMargin == 1) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
             topSt.uniqueTop += 1;
+            topSt.uniqueScoreSum += entry.candidates[0].idScore;
             if (doUniqueBreadth) {
                 const uint16_t locus = coverageLocus(entry.candidates[0].kmerPositions);
                 if (locus != 0) {
@@ -249,7 +254,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     // Header
     out << "species\tname\treads";
     if (doAvgScore) out << "\tavgScore";
-    if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio";
+    if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio\tuniqueAvgScore";
     if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
     if (doUnifiedScore) out << "\tunifiedScore";
@@ -285,6 +290,11 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         if (doUniqueRatio) {
             out << '\t' << st.uniqueTop << '\t'
                 << (st.reads > 0 ? static_cast<double>(st.uniqueTop) / static_cast<double>(st.reads) : 0.0);
+            if (st.uniqueTop > 0) {
+                out << '\t' << st.uniqueScoreSum / static_cast<double>(st.uniqueTop);
+            } else {
+                out << "\t-"; // no sole-winner reads
+            }
         }
         if (doMacroCov) {
             const auto gsIt = sp2genomeSize.find(internalId);
