@@ -173,6 +173,11 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     // candidate above bestScore * tieMarginFactor is credited alongside it.
     std::unordered_map<TaxID, SpeciesMetrics> stats;
     size_t readsWithCandidates = 0;
+    // Tie-set size histogram: how many species each read ties for the top
+    // (within the tie margin). Large tie sets are conserved-region reads that
+    // carry no species-level information yet credit every tied species.
+    std::vector<uint64_t> tieSetHist; // index = tie-set size
+    uint64_t maxTieSet = 0;
     CandidateDBEntry entry;
     for (size_t i = 0; i < entryCount; ++i) {
         if (!reader.getByIndex(i, entry, 0)) {
@@ -236,6 +241,11 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             }
             ++withinMargin;
         }
+        if (withinMargin >= tieSetHist.size()) {
+            tieSetHist.resize(withinMargin + 1, 0);
+        }
+        tieSetHist[withinMargin] += 1;
+        if (withinMargin > maxTieSet) maxTieSet = withinMargin;
         if (withinMargin == 1) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
             topSt.uniqueTop += 1;
@@ -405,6 +415,30 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     out.close();
     delete taxonomy;
 
+    // --- Tie-set size distribution (stdout only) ---
+    {
+        const std::pair<uint64_t, uint64_t> buckets[] = {
+            {1,1},{2,2},{3,5},{6,10},{11,20},{21,50},{51,100},{101,200},{201,UINT64_MAX}};
+        uint64_t total = 0, cum = 0;
+        for (size_t k = 1; k < tieSetHist.size(); ++k) total += tieSetHist[k];
+        std::cout << "Tie-set size distribution (species tied for the top per read):" << std::endl;
+        std::cout << "  tieSet\treads\tfraction\tcumulative" << std::endl;
+        for (const auto &b : buckets) {
+            uint64_t cnt = 0;
+            for (size_t k = b.first; k <= b.second && k < tieSetHist.size(); ++k) cnt += tieSetHist[k];
+            if (cnt == 0 && b.first > maxTieSet) break;
+            cum += cnt;
+            std::cout << "  " << b.first;
+            if (b.second != b.first) {
+                std::cout << '-';
+                if (b.second == UINT64_MAX) std::cout << "max"; else std::cout << b.second;
+            }
+            std::cout << '\t' << cnt << '\t'
+                      << (total > 0 ? static_cast<double>(cnt) / total : 0.0) << '\t'
+                      << (total > 0 ? static_cast<double>(cum) / total : 0.0) << std::endl;
+        }
+        std::cout << "  max tie-set size     : " << maxTieSet << std::endl;
+    }
     std::cout << "Candidate entries      : " << entryCount << std::endl;
     std::cout << "Reads with candidates  : " << readsWithCandidates << std::endl;
     std::cout << "Distinct species       : " << rows.size() << std::endl;
