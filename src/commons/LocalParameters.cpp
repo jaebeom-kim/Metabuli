@@ -462,6 +462,13 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &minUniqueBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
+                "--max-tie-credit",
+                "Reads tied across more than this many species credit nothing (filter/inspect-candidates)",
+                "filter-candidates / inspect-candidates: a read whose top tie set spans more than this many species carries no species-level information (conserved-region read), so it is excluded from per-species crediting (reads, avgScore, uniqueness, breadth, unified). It otherwise inflates every tied species' metrics. Classification and the candidate DB contents are unaffected. 0 disables.",
+                typeid(int),
+                (void *) &maxTieCredit,
+                "^[0-9]+$"),
         MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
                 "--min-breadth-ratio",
                 "Min. genome-window breadth of credited reads (filter-candidates)",
@@ -979,6 +986,7 @@ LocalParameters::LocalParameters() :
     minBreadthRatio = 0.0f;
     minUniqueTop = 0;
     minUniqueAvgScore = 0.0f;
+    maxTieCredit = 0;
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1231,6 +1239,7 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQUE_TOP);
     filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
+    filterCandidates.push_back(&MAX_TIE_CREDIT);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
     filterCandidates.push_back(&TIE_RATIO);
@@ -1253,6 +1262,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&UNIFIED_SCORE);
     inspectCandidates.push_back(&UNIQUE_BREADTH);
+    inspectCandidates.push_back(&MAX_TIE_CREDIT);
     inspectCandidates.push_back(&TRIM_BREADTH);
     inspectCandidates.push_back(&AVG_SCORE);
     inspectCandidates.push_back(&UNIQUE_RATIO);

@@ -101,6 +101,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     par.inspectUnifiedScore = 0;
     par.trimBreadth = 0;
     par.uniqueBreadth = 0;
+    par.maxTieCredit = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];
@@ -127,6 +128,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     const int trimBreadth = par.trimBreadth; // hottest windows to trim (0 = off)
     const bool doTrimBreadth = trimBreadth > 0;
     const bool doUniqueBreadth = par.uniqueBreadth != 0;
+    const int maxTieCredit = par.maxTieCredit; // reads with a larger tie set credit nothing (0 = off)
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
                         && par.inspectUniqueRatio == 0 && !doStrongCov
                         && par.inspectUnifiedScore == 0 && !doTrimBreadth
@@ -178,6 +180,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     // carry no species-level information yet credit every tied species.
     std::vector<uint64_t> tieSetHist; // index = tie-set size
     uint64_t maxTieSet = 0;
+    uint64_t tieExcludedReads = 0; // reads skipped by --max-tie-credit
     CandidateDBEntry entry;
     for (size_t i = 0; i < entryCount; ++i) {
         if (!reader.getByIndex(i, entry, 0)) {
@@ -190,11 +193,26 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
 
         const float bestScore = entry.candidates[0].idScore;
         const float tieThreshold = bestScore * tieMarginFactor(bestScore, tieRatio);
-        size_t withinMargin = 0;
-        for (const SpeciesCandidate &cand : entry.candidates) {
-            if (withinMargin > 0 && cand.idScore <= tieThreshold) {
-                break; // best-first: the rest are below the margin too
-            }
+        // Pre-scan the tie-set size (candidates are best-first, ties form a prefix).
+        size_t tieCnt = 1;
+        while (tieCnt < entry.candidates.size()
+               && entry.candidates[tieCnt].idScore > tieThreshold) {
+            ++tieCnt;
+        }
+        if (tieCnt >= tieSetHist.size()) {
+            tieSetHist.resize(tieCnt + 1, 0);
+        }
+        tieSetHist[tieCnt] += 1;
+        if (tieCnt > maxTieSet) maxTieSet = tieCnt;
+        // --max-tie-credit: a read tied across more than K species carries no
+        // species-level information; it credits nobody (it would otherwise
+        // inflate every tied species' reads/avgScore/breadth/unified).
+        if (maxTieCredit > 0 && tieCnt > static_cast<size_t>(maxTieCredit)) {
+            ++tieExcludedReads;
+            continue;
+        }
+        for (size_t ci = 0; ci < tieCnt; ++ci) {
+            const SpeciesCandidate &cand = entry.candidates[ci];
             SpeciesMetrics &st = stats[cand.speciesId];
             st.reads += 1;
             st.scoreSum += cand.idScore;
@@ -239,14 +257,8 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     }
                 }
             }
-            ++withinMargin;
         }
-        if (withinMargin >= tieSetHist.size()) {
-            tieSetHist.resize(withinMargin + 1, 0);
-        }
-        tieSetHist[withinMargin] += 1;
-        if (withinMargin > maxTieSet) maxTieSet = withinMargin;
-        if (withinMargin == 1) {
+        if (tieCnt == 1) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
             topSt.uniqueTop += 1;
             topSt.uniqueScoreSum += entry.candidates[0].idScore;
@@ -438,6 +450,10 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                       << (total > 0 ? static_cast<double>(cum) / total : 0.0) << std::endl;
         }
         std::cout << "  max tie-set size     : " << maxTieSet << std::endl;
+        if (maxTieCredit > 0) {
+            std::cout << "  excluded from crediting (tie-set > " << maxTieCredit
+                      << "): " << tieExcludedReads << " reads" << std::endl;
+        }
     }
     std::cout << "Candidate entries      : " << entryCount << std::endl;
     std::cout << "Reads with candidates  : " << readsWithCandidates << std::endl;

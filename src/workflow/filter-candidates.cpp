@@ -74,7 +74,10 @@ size_t tieSetDistinctSpecies(const std::vector<SpeciesCandidate> &cands,
 // --min-unique-top is an absolute floor on sole-winner reads, and
 // --min-unique-breadth-ratio additionally requires those sole-winner reads to
 // spread over the species' genome (k/E with the same log10P guard as the
-// credited-read breadth gate).
+// credited-read breadth gate). --max-tie-credit excludes reads whose tie set
+// spans more than K surviving species from ALL crediting (score, count,
+// uniqueness, breadth): such conserved-region reads carry no species-level
+// information yet would inflate every tied species' metrics.
 // All active gates are conjunctive (AND). Reads whose winner is dropped are
 // rescued onto their next-best survivor. The loop repeats to a fixpoint. Coverage/evenness
 // (--min-adj-evenness, needs k-mer positions + genome sizes) is a coarser outer gate:
@@ -98,6 +101,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     const uint64_t minUniqueTop = par.minUniqueTop < 0 ? 0 : static_cast<uint64_t>(par.minUniqueTop); // min sole-winner reads (0 disables)
     const float minUniqueAvgScore = par.minUniqueAvgScore; // min mean idScore of sole-winner reads (0 disables)
     const float minUniqueBreadthRatio = par.minUniqueBreadthRatio; // min k/E breadth of unique-top reads (0 disables)
+    const size_t maxTieCredit = par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit); // reads with a larger tie set credit nothing (0 = off)
     // Significance guard for the breadth gate: a species is only removed when its
     // window deficit is also statistically significant, so species with very few
     // reads (e.g. a single read: log10P = 0) can never be condemned by breadth.
@@ -123,6 +127,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
               << (minAdjEvenness <= 0.0f ? " (coverage filter disabled)" : "") << std::endl;
     std::cout << "Min. breadth ratio     : " << minBreadthRatio
               << (minBreadthRatio <= 0.0f ? " (breadth gate disabled)" : " (with log10P < -4)") << std::endl;
+    std::cout << "Max. tie-set to credit : " << maxTieCredit
+              << (maxTieCredit == 0 ? " (no tie-set cap)" : " (larger tie sets credit no species)") << std::endl;
     std::cout << "Score tie ratio        : " << tieRatio
               << (tieRatio >= 1.0f ? " (top hit per read only)" : " (credit hits within margin of the top)") << std::endl;
     std::cout << "Coverage aggregation   : " << (useAllHits ? "all candidate hits" : "top hit per read only") << std::endl;
@@ -181,6 +187,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             speciesUniqueLoci.clear();
             speciesUniqueWindows.clear();
             for (const std::vector<CandidateHit> &r : reads) {
+                // Pass 1: top surviving hit and the size of its tie set.
                 float bestScore = -1.0f;
                 float tieThreshold = -1.0f; // bestScore * tieMarginFactor, set once the top is known
                 TaxID topSp = 0;
@@ -201,12 +208,29 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                         // best-first: this and all later survivors are outside the tie margin.
                         break;
                     }
-                    // Credit the top hit plus any near-tie above the margin, so a real
-                    // species is not dropped for narrowly losing reads to a
-                    // near-identical sibling.
+                    ++withinMargin;
+                }
+                // --max-tie-credit: a read tied across more than K surviving species
+                // carries no species-level information and credits nobody. Evaluated
+                // per round: as species are removed, a capped read's tie set can
+                // shrink below K and the read regains its vote.
+                if (withinMargin == 0
+                    || (maxTieCredit > 0 && withinMargin > maxTieCredit)) {
+                    continue;
+                }
+                // Pass 2: credit the top hit plus any near-tie above the margin, so a
+                // real species is not dropped for narrowly losing reads to a
+                // near-identical sibling.
+                size_t credited = 0;
+                for (const CandidateHit &hit : r) {
+                    if (alive.count(hit.sp) == 0) {
+                        continue;
+                    }
                     speciesScoreSum[hit.sp] += hit.score;
                     speciesScoreCount[hit.sp] += 1;
-                    ++withinMargin;
+                    if (++credited == withinMargin) {
+                        break;
+                    }
                 }
                 // Unique top: exactly one surviving species is within the tie margin,
                 // i.e. the top hit has no tie. A genome-subset "shadow" species is
@@ -330,9 +354,11 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             };
             std::unordered_map<TaxID, BreadthStats> breadthBySpecies;
             for (const std::vector<CandidateHit> &r : reads) {
-                // Same crediting as the score gate: top surviving hit + ties.
+                // Same crediting as the score gate: top surviving hit + ties,
+                // skipping reads over the --max-tie-credit cap.
                 float bestScore = -1.0f;
                 float tieThreshold = -1.0f;
+                size_t withinMargin = 0;
                 for (const CandidateHit &hit : r) {
                     if (alive.count(hit.sp) == 0) {
                         continue;
@@ -343,10 +369,24 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                     } else if (hit.score <= tieThreshold) {
                         break;
                     }
+                    ++withinMargin;
+                }
+                if (withinMargin == 0
+                    || (maxTieCredit > 0 && withinMargin > maxTieCredit)) {
+                    continue;
+                }
+                size_t credited = 0;
+                for (const CandidateHit &hit : r) {
+                    if (alive.count(hit.sp) == 0) {
+                        continue;
+                    }
                     if (hit.locus != 0) {
                         BreadthStats &st = breadthBySpecies[hit.sp];
                         st.lociReads += 1;
                         st.windows.set(hit.locus >> 8);
+                    }
+                    if (++credited == withinMargin) {
+                        break;
                     }
                 }
             }

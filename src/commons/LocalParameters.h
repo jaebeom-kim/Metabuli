@@ -134,6 +134,7 @@ public:
     PARAMETER(MIN_UNIQUE_TOP)
     PARAMETER(MIN_UNIQUE_AVG_SCORE)
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
+    PARAMETER(MAX_TIE_CREDIT)
     PARAMETER(MIN_BREADTH_RATIO)
     PARAMETER(DROP_EMPTIED)
     // inspect-candidates: metric selection
@@ -296,6 +297,7 @@ public:
     int minUniqueTop;      // filter-candidates: min unique-top (sole winner) reads to keep a species (0 = disabled)
     float minUniqueAvgScore; // filter-candidates: min mean idScore of unique-top reads (anchor quality; 0 = disabled; species with no unique reads are not evaluable)
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
+    int maxTieCredit;      // filter/inspect-candidates: reads tied across more than this many species credit no per-species metrics (conserved-region reads; 0 = disabled)
     float minBreadthRatio; // filter-candidates: remove species whose credited reads' genome-window occupancy is below this fraction of the uniform-placement expectation (noise gate; 0 = disabled; guarded by log10P < -4)
     int dropEmptied;       // filter-candidates: 1 = drop every read whose candidates are all removed; 0 (default) = keep multi-species reads at their higher-rank LCA, discard only reads uniquely mapped to a removed species
     int inspectMacroCov;   // inspect-candidates: 1 = report genome-window occupancy (macroCov, k/E ratio, log10P)
