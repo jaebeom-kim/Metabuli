@@ -476,6 +476,27 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &minLociFrac,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        MIN_UNIQ_ADJ_EVENNESS(MIN_UNIQ_ADJ_EVENNESS_ID,
+                "--min-uniq-adj-evenness",
+                "Min. adjusted evenness of unique-top reads' positions (filter-candidates)",
+                "filter-candidates: remove candidate species whose unique-top (sole winner) reads' k-mer positions have an adjusted evenness (observed bin-count entropy over the entropy expected from uniform placement) below this value. Applied only to species with at least 10 positioned unique-top reads. Outer gate: evaluated on the survivors after the score/count/uniqueness loop converges, re-reading the candidate DB for full positions. Needs a --kmer-pos candidate DB and genome sizes. 0 disables.",
+                typeid(float),
+                (void *) &minUniqAdjEvenness,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        MIN_STRONG_BREADTH_RATIO(MIN_STRONG_BREADTH_RATIO_ID,
+                "--min-strong-breadth-ratio",
+                "Min. genome-window breadth of strong credited reads (filter-candidates)",
+                "filter-candidates: per species, one locus per strong credited read (idScore >= --strong-score; span-normalized score for --seq-mode 3 records) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (k/E) AND the deficit is statistically significant (log10 tail probability < -4). A relative of a database-absent organism keeps broad weak coverage while its strong reads collapse into shared regions. Species with no strong positioned reads are not evaluable here. 0 disables.",
+                typeid(float),
+                (void *) &minStrongBreadthRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        STRONG_SCORE(STRONG_SCORE_ID,
+                "--strong-score",
+                "Score at or above which a credited read counts as strong (filter-candidates)",
+                "filter-candidates: idScore (span-normalized for --seq-mode 3 records) at or above which a credited read counts as strong evidence for the --min-strong-breadth-ratio gate.",
+                typeid(float),
+                (void *) &strongScore,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
                 "--min-breadth-ratio",
                 "Min. genome-window breadth of credited reads (filter-candidates)",
@@ -1003,6 +1024,9 @@ LocalParameters::LocalParameters() :
     minUniqueAvgScore = 0.0f;
     maxTieCredit = 0;
     minLociFrac = 0.0f;
+    minUniqAdjEvenness = 0.0f;
+    minStrongBreadthRatio = 0.0f;
+    strongScore = 0.9f;
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1257,6 +1281,9 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MAX_TIE_CREDIT);
     filterCandidates.push_back(&MIN_LOCI_FRAC);
+    filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);
+    filterCandidates.push_back(&MIN_STRONG_BREADTH_RATIO);
+    filterCandidates.push_back(&STRONG_SCORE);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
     filterCandidates.push_back(&TIE_RATIO);
