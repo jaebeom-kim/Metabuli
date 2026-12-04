@@ -102,6 +102,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     const float minUniqueAvgScore = par.minUniqueAvgScore; // min mean idScore of sole-winner reads (0 disables)
     const float minUniqueBreadthRatio = par.minUniqueBreadthRatio; // min k/E breadth of unique-top reads (0 disables)
     const size_t maxTieCredit = par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit); // reads with a larger tie set credit nothing (0 = off)
+    const float minLociFrac = par.minLociFrac; // min positioned fraction of credited reads (0 = off)
+    constexpr uint64_t LOCI_FRAC_MIN_READS = 10; // species with fewer credited reads are exempt
     // Significance guard for the breadth gate: a species is only removed when its
     // window deficit is also statistically significant, so species with very few
     // reads (e.g. a single read: log10P = 0) can never be condemned by breadth.
@@ -127,6 +129,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
               << (minAdjEvenness <= 0.0f ? " (coverage filter disabled)" : "") << std::endl;
     std::cout << "Min. breadth ratio     : " << minBreadthRatio
               << (minBreadthRatio <= 0.0f ? " (breadth gate disabled)" : " (with log10P < -4)") << std::endl;
+    std::cout << "Min. positioned frac   : " << minLociFrac
+              << (minLociFrac <= 0.0f ? " (loci-frac gate disabled)" : " (>=10 credited reads only)") << std::endl;
     std::cout << "Max. tie-set to credit : " << maxTieCredit
               << (maxTieCredit == 0 ? " (no tie-set cap)" : " (larger tie sets credit no species)") << std::endl;
     std::cout << "Score tie ratio        : " << tieRatio
@@ -144,6 +148,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     };
     std::vector<std::vector<CandidateHit>> reads(entryCount);
     std::unordered_set<TaxID> alive;
+    bool anyPositions = false; // auto-disables the loci-frac gate on position-less DBs
     {
         CandidateDBEntry entry;
         for (size_t i = 0; i < entryCount; ++i) {
@@ -153,10 +158,16 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             std::vector<CandidateHit> &r = reads[i];
             r.reserve(entry.candidates.size());
             for (const SpeciesCandidate &candidate : entry.candidates) {
-                r.push_back({candidate.speciesId, candidate.idScore, coverageLocus(candidate.kmerPositions)});
+                const uint16_t locus = coverageLocus(candidate.kmerPositions);
+                anyPositions = anyPositions || (locus != 0);
+                r.push_back({candidate.speciesId, candidate.idScore, locus});
                 alive.insert(candidate.speciesId);
             }
         }
+    }
+    const bool useLociFracGate = minLociFrac > 0.0f && anyPositions;
+    if (minLociFrac > 0.0f && !anyPositions) {
+        std::cout << "Note: --min-loci-frac ignored (candidate DB carries no k-mer positions)." << std::endl;
     }
     const size_t distinctSpecies = alive.size();
 
@@ -165,12 +176,14 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::unordered_map<TaxID, uint64_t> speciesScoreCount;
     std::unordered_map<TaxID, uint64_t> speciesUniqueCount; // reads where sp is the sole top (no tie)
     std::unordered_map<TaxID, double> speciesUniqueScoreSum; // idScore sum over those sole-winner reads
+    std::unordered_map<TaxID, uint64_t> speciesLociCount; // credited reads whose hit carries a position
     // Unique-top breadth (--min-unique-breadth-ratio): one locus per sole-winner read.
     std::unordered_map<TaxID, uint32_t> speciesUniqueLoci;
     std::unordered_map<TaxID, std::bitset<256>> speciesUniqueWindows;
     size_t removedByScore = 0, removedByCount = 0, removedByNoReads = 0, removedByEvenness = 0, removedByUniqueRatio = 0;
     size_t removedByBreadth = 0, removedByUniqueTop = 0, removedByUniqueBreadth = 0;
     size_t removedByUniqueAvg = 0;
+    size_t removedByLociFrac = 0;
     size_t scoreRounds = 0, coverageRounds = 0, breadthRounds = 0;
 
     // Iterate to a fixpoint: reassign each read to its best surviving candidate,
@@ -184,6 +197,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             speciesScoreCount.clear();
             speciesUniqueCount.clear();
             speciesUniqueScoreSum.clear();
+            speciesLociCount.clear();
             speciesUniqueLoci.clear();
             speciesUniqueWindows.clear();
             for (const std::vector<CandidateHit> &r : reads) {
@@ -228,6 +242,9 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                     }
                     speciesScoreSum[hit.sp] += hit.score;
                     speciesScoreCount[hit.sp] += 1;
+                    if (hit.locus != 0) {
+                        speciesLociCount[hit.sp] += 1;
+                    }
                     if (++credited == withinMargin) {
                         break;
                     }
@@ -304,6 +321,22 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                             ++removedByUniqueAvg;
                             continue;
                         }
+                    }
+                }
+                // Positioned fraction: a truly present organism always hits the shared
+                // backbone of its representative genome at some rate (positions exist
+                // only on the representative). A species whose credited reads are
+                // (almost) all position-less matched exclusively non-representative
+                // strain content -- another organism's sequence in that assembly
+                // (contamination/HGT/mislabel). Observed floor for true species is
+                // ~0.07, so thresholds of 0.02-0.05 are safe.
+                if (useLociFracGate && c >= LOCI_FRAC_MIN_READS) {
+                    const auto lIt = speciesLociCount.find(sp);
+                    const uint64_t lc = (lIt == speciesLociCount.end()) ? 0 : lIt->second;
+                    if (static_cast<double>(lc) / static_cast<double>(c) < static_cast<double>(minLociFrac)) {
+                        toRemove.push_back(sp);
+                        ++removedByLociFrac;
+                        continue;
                     }
                 }
                 // Unique-top breadth: does the species' exclusive evidence spread over
@@ -507,6 +540,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::cout << "Species removed (uniqueness): " << removedByUniqueRatio << std::endl;
     std::cout << "Species removed (unique-top): " << removedByUniqueTop << std::endl;
     std::cout << "Species removed (uniq-score): " << removedByUniqueAvg << std::endl;
+    std::cout << "Species removed (loci-frac) : " << removedByLociFrac << std::endl;
     std::cout << "Species removed (uniq-breadth): " << removedByUniqueBreadth << std::endl;
     std::cout << "Species removed (no reads)  : " << removedByNoReads << std::endl;
     std::cout << "Species removed (breadth)   : " << removedByBreadth << std::endl;
@@ -560,6 +594,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     par.minBreadthRatio = 0.0f; // noise gate off by default; 0.2 verified safe on benchmark data
     par.minUniqueTop = 0;
     par.minUniqueAvgScore = 0.0f;
+    par.minLociFrac = 0.0f;
     par.minUniqueBreadthRatio = 0.0f;
     par.dropEmptied = 0;
     par.tieRatio = 0.99;   // matches setClassifyDefaults (classify-candidates)

@@ -469,6 +469,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &maxTieCredit,
                 "^[0-9]+$"),
+        MIN_LOCI_FRAC(MIN_LOCI_FRAC_ID,
+                "--min-loci-frac",
+                "Min. fraction of credited reads with a genome position (filter-candidates)",
+                "filter-candidates: remove candidate species whose credited reads almost never carry a genome position (lociReads/reads below this value). K-mer positions exist only for the species' representative genome, and a truly present organism always hits the shared backbone of its representative at some rate -- a species matched exclusively in non-representative strain content is another organism's sequence deposited in that strain's assembly (contamination/HGT/mislabel). Applied only to species with >= 10 credited reads, and auto-disabled when the candidate DB carries no positions at all. 0 disables.",
+                typeid(float),
+                (void *) &minLociFrac,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
                 "--min-breadth-ratio",
                 "Min. genome-window breadth of credited reads (filter-candidates)",
@@ -987,6 +994,7 @@ LocalParameters::LocalParameters() :
     minUniqueTop = 0;
     minUniqueAvgScore = 0.0f;
     maxTieCredit = 0;
+    minLociFrac = 0.0f;
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1240,6 +1248,7 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MAX_TIE_CREDIT);
+    filterCandidates.push_back(&MIN_LOCI_FRAC);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
     filterCandidates.push_back(&TIE_RATIO);
