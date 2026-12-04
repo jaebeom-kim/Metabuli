@@ -518,6 +518,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &uniqueBreadth,
                 "^[0-1]$"),
+        ADJ_EVENNESS(ADJ_EVENNESS_ID,
+                "--adj-evenness",
+                "inspect-candidates: adjusted evenness of credited and of unique-top reads",
+                "inspect-candidates: report adjusted evenness (observed Shannon entropy of the k-mer position bin counts over the entropy expected from uniform placement; computeCoverageMetric) twice per species: over credited reads (adjEvenness) and over unique-top reads only (uniqAdjEvenness). Needs a --kmer-pos candidate DB and genome sizes. 0: off, 1: on",
+                typeid(int),
+                (void *) &inspectAdjEvenness,
+                "^[0-1]$"),
         TRIM_BREADTH(TRIM_BREADTH_ID,
                 "--trim-breadth",
                 "inspect-candidates: hot-window-trimmed breadth (N hottest windows removed; 0 disables)",
@@ -988,6 +995,7 @@ LocalParameters::LocalParameters() :
     inspectAvgScore = 0;
     inspectUniqueRatio = 0;
     inspectUnifiedScore = 0;
+    inspectAdjEvenness = 0;
     trimBreadth = 0;
     uniqueBreadth = 0;
     minBreadthRatio = 0.0f;
@@ -1271,6 +1279,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&UNIFIED_SCORE);
     inspectCandidates.push_back(&UNIQUE_BREADTH);
+    inspectCandidates.push_back(&ADJ_EVENNESS);
     inspectCandidates.push_back(&MAX_TIE_CREDIT);
     inspectCandidates.push_back(&TRIM_BREADTH);
     inspectCandidates.push_back(&AVG_SCORE);

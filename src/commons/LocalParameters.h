@@ -143,6 +143,7 @@ public:
     PARAMETER(MACRO_STRONG_COV)
     PARAMETER(UNIFIED_SCORE)
     PARAMETER(UNIQUE_BREADTH)
+    PARAMETER(ADJ_EVENNESS)
     PARAMETER(TRIM_BREADTH)
     PARAMETER(AVG_SCORE)
     PARAMETER(UNIQUE_RATIO)
@@ -309,6 +310,7 @@ public:
     int inspectUnifiedScore;// inspect-candidates: 1 = report unified score (2^H_obs / effective bins over the credited reads' k-mer position bins; same formula as the classify report)
     int trimBreadth;       // inspect-candidates: trim the N hottest genome windows (and their reads) and report the residual breadth (hotFrac, trimmedRatio, trimmedLog10P); 0 disables
     int uniqueBreadth;     // inspect-candidates: 1 = report the breadth (k/E) of unique-top reads only (sole winner within the tie margin), excluding breadth borrowed via ties
+    int inspectAdjEvenness;// inspect-candidates: 1 = report adjusted evenness twice (credited reads / unique-top reads)
     int minCladeCount;
     float minCladeProportion;
     std::string outFilteredResults;

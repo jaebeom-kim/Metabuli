@@ -59,6 +59,11 @@
 //                    uniqLog10P. Excludes breadth borrowed via ties, so it asks
 //                    whether the species' exclusive evidence spreads over its
 //                    own genome. Implies the --macro-cov columns.
+//   --adj-evenness : adjusted evenness (observed bin-count entropy over the
+//                    entropy expected from uniform placement) computed twice:
+//                    over credited reads (adjEvenness) and over unique-top
+//                    reads only (uniqAdjEvenness). Needs a --kmer-pos DB and
+//                    genome sizes.
 //   --trim-breadth <N> : hot-window-trimmed breadth. Remove the N hottest
 //                    genome windows (by one-locus-per-read occupancy) and the
 //                    reads inside them, then re-evaluate the residual spread:
@@ -84,9 +89,12 @@ struct SpeciesMetrics {
     std::bitset<256> uniqueWindows;  // distinct windows their loci occupy
     uint32_t strongLociReads = 0;    // strong credited reads with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
-    std::vector<uint8_t> bins;       // full k-mer position histogram (unified score; lazily sized)
+    std::vector<uint8_t> bins;       // full k-mer position histogram (unified score / adj evenness; lazily sized)
     uint64_t binReads = 0;           // credited reads contributing to bins
     uint64_t binReadLen = 0;         // their summed query length
+    std::vector<uint8_t> uniqueBins; // same histogram over unique-top reads only (adj evenness)
+    uint64_t uniqueBinReads = 0;
+    uint64_t uniqueBinReadLen = 0;
 };
 
 } // namespace
@@ -102,6 +110,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     par.trimBreadth = 0;
     par.uniqueBreadth = 0;
     par.maxTieCredit = 0;
+    par.inspectAdjEvenness = 0;
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];
@@ -129,6 +138,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     const bool doTrimBreadth = trimBreadth > 0;
     const bool doUniqueBreadth = par.uniqueBreadth != 0;
     const int maxTieCredit = par.maxTieCredit; // reads with a larger tie set credit nothing (0 = off)
+    const bool doAdjEvenness = par.inspectAdjEvenness != 0;
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
                         && par.inspectUniqueRatio == 0 && !doStrongCov
                         && par.inspectUnifiedScore == 0 && !doTrimBreadth
@@ -146,7 +156,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     TaxonomyWrapper *taxonomy = loadTaxonomy(dbDir, par.taxonomyPath);
 
     std::unordered_map<TaxID, uint64_t> sp2genomeSize;
-    if (doMacroCov || doUnifiedScore) {
+    if (doMacroCov || doUnifiedScore || doAdjEvenness) {
         sp2genomeSize = loadSpeciesGenomeSizes(dbDir);
     }
 
@@ -216,7 +226,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             SpeciesMetrics &st = stats[cand.speciesId];
             st.reads += 1;
             st.scoreSum += cand.idScore;
-            if (doUnifiedScore && !cand.kmerPositions.empty()) {
+            if ((doUnifiedScore || doAdjEvenness) && !cand.kmerPositions.empty()) {
                 // Full position histogram (saturating counts), as the classify
                 // path aggregates per-species coverage bins.
                 if (st.bins.empty()) {
@@ -269,6 +279,18 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     topSt.uniqueWindows.set(locus >> 8);
                 }
             }
+            if (doAdjEvenness && !entry.candidates[0].kmerPositions.empty()) {
+                if (topSt.uniqueBins.empty()) {
+                    topSt.uniqueBins.resize(65536, 0);
+                }
+                for (const uint16_t pos : entry.candidates[0].kmerPositions) {
+                    if (topSt.uniqueBins[pos] < 255) {
+                        topSt.uniqueBins[pos]++;
+                    }
+                }
+                topSt.uniqueBinReads += 1;
+                topSt.uniqueBinReadLen += entry.queryLength;
+            }
         }
     }
     reader.close();
@@ -282,6 +304,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doUnifiedScore) out << "\tunifiedScore";
     if (doTrimBreadth) out << "\thotFrac\ttrimmedRatio\ttrimmedLog10P";
     if (doUniqueBreadth) out << "\tuniqLociReads\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
+    if (doAdjEvenness) out << "\tadjEvenness\tuniqAdjEvenness";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -420,6 +443,22 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 out << '\t' << un << '\t' << uk
                     << '\t' << (E > 0.0 ? static_cast<double>(uk) / E : 0.0)
                     << '\t' << breadthLog10P(windowCnt, uk, un);
+            }
+        }
+        if (doAdjEvenness) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            const bool haveGs = gsIt != sp2genomeSize.end() && gsIt->second > 0;
+            if (!haveGs || st.bins.empty()) {
+                out << "\t-";
+            } else {
+                out << '\t' << computeCoverageMetric(
+                    st.bins, st.binReads, st.binReadLen, gsIt->second).adjustedEvenness;
+            }
+            if (!haveGs || st.uniqueBins.empty()) {
+                out << "\t-";
+            } else {
+                out << '\t' << computeCoverageMetric(
+                    st.uniqueBins, st.uniqueBinReads, st.uniqueBinReadLen, gsIt->second).adjustedEvenness;
             }
         }
         out << '\n';
