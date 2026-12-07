@@ -38,10 +38,11 @@ constexpr size_t MAX_REPORT_ROWS = 50;
 // Approximation: uses idScore only (not subScore/priority taxa), so callers
 // should use the same --tie-ratio / --min-score they pass to classify-candidates.
 size_t tieSetDistinctSpecies(const std::vector<SpeciesCandidate> &cands,
-                             float tieRatio, float minScore) {
+                             float tieRatio, float minScore,
+                             bool useEvalue, float logMaxE) {
     float best = -1.0f;
     for (const SpeciesCandidate &c : cands) {          // candidates are best-first
-        if (c.idScore >= minScore) { best = c.idScore; break; }
+        if (c.idScore >= minScore && !(useEvalue && c.logE > logMaxE)) { best = c.idScore; break; }
     }
     if (best < 0.0f) {
         return 0;
@@ -49,7 +50,7 @@ size_t tieSetDistinctSpecies(const std::vector<SpeciesCandidate> &cands,
     const float threshold = best * tieMarginFactor(best, tieRatio);
     std::unordered_set<TaxID> tied;
     for (const SpeciesCandidate &c : cands) {
-        if (c.idScore < minScore) continue;
+        if (c.idScore < minScore || (useEvalue && c.logE > logMaxE)) continue;
         if (c.idScore >= threshold) tied.insert(c.speciesId);
         else break;                                    // best-first: the rest are lower
     }
@@ -91,6 +92,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     const LocalParameters &par)
 {
     const float minAvgScore = par.minAvgScore;
+    const bool useEvalueFilter = par.maxEValue > 0;
+    const float logMaxEValue = useEvalueFilter ? static_cast<float>(std::log(par.maxEValue)) : 0.0f;
     const float minAdjEvenness = par.minAdjEvenness;
     const uint64_t minCount = par.minCount < 0 ? 0 : static_cast<uint64_t>(par.minCount);
     const bool useAllHits = par.covUseAllHits != 0;
@@ -113,6 +116,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     // reads (e.g. a single read: log10P = 0) can never be condemned by breadth.
     constexpr double BREADTH_LOG10P_GUARD = -4.0;
 
+    std::cout << "Max. E-value           : " << par.maxEValue
+              << (useEvalueFilter ? "" : " (E-value filter disabled)") << std::endl;
     std::cout << "Min. average score     : " << minAvgScore
               << (minAvgScore <= 0.0f ? " (score filter disabled)" : "") << std::endl;
     std::cout << "Min. top-hit reads     : " << minCount
@@ -170,6 +175,9 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
             std::vector<CandidateHit> &r = reads[i];
             r.reserve(entry.candidates.size());
             for (const SpeciesCandidate &candidate : entry.candidates) {
+                if (useEvalueFilter && candidate.logE > logMaxEValue) {
+                    continue; // same E-value cut classify-candidates applies
+                }
                 const uint16_t locus = coverageLocus(candidate.kmerPositions);
                 anyPositions = anyPositions || (locus != 0);
                 const float strongBasis = entry.seqMode == 3
@@ -530,7 +538,8 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                     float tieThreshold = -1.0f;
                     size_t withinMargin = 0;
                     for (const SpeciesCandidate &candidate : entry.candidates) {
-                        if (alive.count(candidate.speciesId) == 0) {
+                        if (alive.count(candidate.speciesId) == 0
+                            || (useEvalueFilter && candidate.logE > logMaxEValue)) {
                             continue;
                         }
                         if (top == nullptr) {
@@ -601,8 +610,9 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                 }
                 bool topTaken = false;
                 for (const SpeciesCandidate &candidate : entry.candidates) {
-                    if (alive.count(candidate.speciesId) == 0) {
-                        continue; // removed species do not contribute
+                    if (alive.count(candidate.speciesId) == 0
+                        || (useEvalueFilter && candidate.logE > logMaxEValue)) {
+                        continue; // removed / E-value-failing candidates do not contribute
                     }
                     const bool isTop = !topTaken;
                     topTaken = true;
@@ -734,6 +744,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     par.dropEmptied = 0;
     par.tieRatio = 0.99;   // matches setClassifyDefaults (classify-candidates)
     par.minScore = 0.0f;   // matches setClassifyDefaults (classify-candidates)
+    par.maxEValue = 1;     // matches setClassifyDefaults: filter sees the same candidates classify-candidates will use (-e 0 disables)
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
@@ -796,6 +807,8 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     const bool dropEmptied = par.dropEmptied != 0;
     const float tieRatio = par.tieRatio;
     const float minScore = par.minScore;
+    const bool useEvalueFilter = par.maxEValue > 0;
+    const float logMaxEValue = useEvalueFilter ? static_cast<float>(std::log(par.maxEValue)) : 0.0f;
 
     std::atomic<size_t> keptCandidateCnt{0};
     std::atomic<size_t> removedCandidateCnt{0};
@@ -807,7 +820,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 #ifdef OPENMP
 #pragma omp parallel default(none) shared(reader, writer, entryCount, keptSpecies, \
         keptCandidateCnt, removedCandidateCnt, resolvedQueryCnt, rescuedQueryCnt, \
-        discardedQueryCnt, dropEmptied, tieRatio, minScore)
+        discardedQueryCnt, dropEmptied, tieRatio, minScore, useEvalueFilter, logMaxEValue)
 #endif
         {
             int threadIdx = 0;
@@ -832,16 +845,19 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
                 query.queryLength = static_cast<int>(entry.queryLength);
                 query.queryLength2 = 0;
 
+                auto passes = [&](const SpeciesCandidate &c) {
+                    return !(useEvalueFilter && c.logE > logMaxEValue);
+                };
                 bool anyKept = false;
                 for (const SpeciesCandidate &c : entry.candidates) {
-                    if (keptSpecies.count(c.speciesId) != 0) { anyKept = true; break; }
+                    if (keptSpecies.count(c.speciesId) != 0 && passes(c)) { anyKept = true; break; }
                 }
 
                 if (anyKept) {
                     // Case 1: keep the surviving candidates; the read resolves among them.
                     query.speciesCandidates.reserve(entry.candidates.size());
                     for (SpeciesCandidate &c : entry.candidates) {
-                        if (keptSpecies.count(c.speciesId) != 0) {
+                        if (keptSpecies.count(c.speciesId) != 0 && passes(c)) {
                             query.speciesCandidates.push_back(std::move(c));
                             ++keptLocal;
                         } else {
@@ -850,18 +866,24 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
                     }
                     ++resolvedLocal;
                 } else {
-                    // Every candidate was removed.
+                    // Every candidate was removed (or failed the E-value cut).
                     removedLocal += entry.candidates.size();
                     bool rescue = false;
                     if (!dropEmptied && !entry.candidates.empty()) {
                         // Case 2 only when >=2 tied species would form a real higher-rank
                         // LCA; a unique hit to one removed species (Case 3) is discarded.
-                        rescue = tieSetDistinctSpecies(entry.candidates, tieRatio, minScore) >= 2;
+                        rescue = tieSetDistinctSpecies(entry.candidates, tieRatio, minScore,
+                                                       useEvalueFilter, logMaxEValue) >= 2;
                     }
                     if (rescue) {
-                        query.speciesCandidates = std::move(entry.candidates);
-                        keptLocal += query.speciesCandidates.size();
-                        removedLocal -= query.speciesCandidates.size(); // written after all, not dropped
+                        query.speciesCandidates.reserve(entry.candidates.size());
+                        for (SpeciesCandidate &c : entry.candidates) {
+                            if (passes(c)) {
+                                query.speciesCandidates.push_back(std::move(c));
+                                ++keptLocal;
+                                --removedLocal; // written after all, not dropped
+                            }
+                        }
                         ++rescuedLocal;
                     } else {
                         ++discardedLocal; // Case 3 (or --drop-emptied): unclassified

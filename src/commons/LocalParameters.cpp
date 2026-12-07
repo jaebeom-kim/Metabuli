@@ -1270,6 +1270,7 @@ LocalParameters::LocalParameters() :
 
     // filter-candidates (prune a species-candidate DB)
     filterCandidates.push_back(&PARAM_THREADS);
+    filterCandidates.push_back(&MAX_E_VALUE);
     filterCandidates.push_back(&MIN_AVG_SCORE);
     filterCandidates.push_back(&MIN_ADJ_EVENNESS);
     filterCandidates.push_back(&COV_USE_ALL_HITS);
