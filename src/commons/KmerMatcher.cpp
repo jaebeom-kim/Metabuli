@@ -391,42 +391,67 @@ bool KmerMatcher::matchKmersWithPos(
     std::vector<std::atomic<bool>> splitCheckList(querySplits.size());
     std::atomic<int> hasOverflow{0};
 
+    if (par.lazyInfo == 0) {
+        std::cout << "Note: --lazy-info 0 is deprecated and ignored; "
+                     "lazy info fetching is always used." << std::endl;
+    }
     std::cout << "Reference k-mer search : " << flush;
     time_t beforeSearch = time(nullptr);
     const uint64_t ioNanos0 = ioProfEnabled() ? ioProfNanos().load() : 0;
     const uint64_t ioBytes0 = ioProfEnabled() ? ioProfBytes().load() : 0;
     const uint64_t pfChunks0 = ioProfEnabled() ? ioPrefetchChunks().load() : 0;
+    const uint64_t cpuDec0 = cpuProfEnabled() ? cpuProfDecodeNanos().load() : 0;
+    const uint64_t cpuFetch0 = cpuProfEnabled() ? cpuProfFetchNanos().load() : 0;
+    const uint64_t cpuHam0 = cpuProfEnabled() ? cpuProfHammingNanos().load() : 0;
     #pragma omp parallel default(none), shared(splitCheckList, hasOverflow, db, \
     querySplits, qKmers, totalMatches, cout, \
     targetDiffIdxFileName, targetInfoFileName, targetKmerPosFileName)
     {
+        // Phase timers accumulate per thread; flushed once at region end.
+        tlsDecodeNanos = 0;
+        tlsFetchNanos = 0;
+        tlsHammingNanos = 0;
         Buffer<MatchWithPos> localMatches(1024 * 1024);
+        // Lazy info: tax IDs and positions are fetched per AA-matched
+        // candidate group instead of being streamed alongside the metamers,
+        // so info/pos-file regions that never match a query are never read.
         DeltaIdxReader * deltaIdxReaders = new DeltaIdxReader(
                 targetDiffIdxFileName,
                 targetInfoFileName,
                 targetKmerPosFileName,
                 SEARCH_VALUE_BUFFER,
                 SEARCH_DELTA_BUFFER,
+                true /* lazyInfo */,
                 true /* deferInitialFill: setReadPosition() seeks before any read */,
                 true /* prefetch-eligible (active with METABULI_PREFETCH=1) */);
         std::vector<Kmer> candidates;
         std::vector<MatchWithPos> filteredMatches;
         std::vector<uint8_t> hammings;
+        std::vector<uint32_t> idScratch;
+        std::vector<uint16_t> posScratch;
         candidates.reserve(1024);
         filteredMatches.reserve(1024);
         hammings.reserve(1024);
+        idScratch.reserve(1024);
+        posScratch.reserve(1024);
+        size_t groupStartOrdinal = 0;
         bool localHasOverflow = false;
     #pragma omp for schedule(dynamic, 1)
         for (size_t i = 0; i < querySplits.size(); i++) {
             if (hasOverflow.load(std::memory_order_acquire))
                 continue;
-            
+
             if (splitCheckList[i].exchange(true, std::memory_order_acq_rel))
-                continue; 
+                continue;
 
             deltaIdxReaders->setReadPosition(querySplits[i].diffIdxSplit);
-            Kmer tKmer = deltaIdxReaders->next();
-            uint64_t tKmerAA = AminoAcidPart(tKmer.value);
+            // Pointer-based scan over the decoded window of bare metamer
+            // values; tax IDs and positions arrive later via fetchInfos()
+            // and fetchPoss().
+            const uint64_t * tCur;
+            const uint64_t * tEnd;
+            deltaIdxReaders->currentWindow(tCur, tEnd);
+            bool streamDone = (tCur == tEnd) && !deltaIdxReaders->nextWindow(tCur, tEnd);
             Kmer qKmer(UINT64_MAX, 0);
             uint64_t qKmerAA = UINT64_MAX;
             for (size_t j = querySplits[i].start; j < querySplits[i].end + 1; j++) {
@@ -476,24 +501,53 @@ bool KmerMatcher::matchKmersWithPos(
                 qKmer = currentQKmer;
                 qKmerAA = currentQKmerAA;
 
-                // Skip target k-mers lexiocographically smaller at amino acid level
-                while (!deltaIdxReaders->isCompleted() 
-                        && qKmerAA > tKmerAA) {
-                    tKmer = deltaIdxReaders->next();
-                    tKmerAA = AminoAcidPart(tKmer.value);
+                // Skip target k-mers lexicographically smaller at amino acid
+                // level. AA bits are the high bits and qKmerAA has the DNA
+                // bits cleared, so AA(v) >= qKmerAA <=> v >= qKmerAA and the
+                // sorted window can be searched directly: a short linear probe
+                // for the common small gap, then a binary search for long ones.
+                while (!streamDone) {
+                    const uint64_t * probeEnd = (tEnd - tCur > 32) ? tCur + 32 : tEnd;
+                    while (tCur < probeEnd && *tCur < qKmerAA) {
+                        ++tCur;
+                    }
+                    if (tCur < tEnd && *tCur < qKmerAA) {
+                        tCur = std::lower_bound(tCur, tEnd, qKmerAA);
+                    }
+                    if (tCur < tEnd) {
+                        break;
+                    }
+                    streamDone = !deltaIdxReaders->nextWindow(tCur, tEnd);
                 }
 
                 // No match found - skip to the next query
-                if (deltaIdxReaders->isCompleted() || qKmerAA != tKmerAA) {
+                if (streamDone || AminoAcidPart(*tCur) != qKmerAA) {
                     continue;
-                } 
+                }
 
-                // Match found - load target k-mers matching at amino acid level
-                while (!deltaIdxReaders->isCompleted() 
-                        && qKmerAA == tKmerAA) {
-                    candidates.push_back(tKmer);
-                    tKmer = deltaIdxReaders->next();
-                    tKmerAA = AminoAcidPart(tKmer.value);
+                // Match found - load target k-mers matching at amino acid
+                // level. The group is contiguous but may span window refills.
+                groupStartOrdinal = deltaIdxReaders->ordinalOf(tCur);
+                while (!streamDone) {
+                    while (tCur < tEnd && AminoAcidPart(*tCur) == qKmerAA) {
+                        candidates.emplace_back(*tCur, 0u);
+                        ++tCur;
+                    }
+                    if (tCur < tEnd) {
+                        break;
+                    }
+                    streamDone = !deltaIdxReaders->nextWindow(tCur, tEnd);
+                }
+
+                // Candidates are consecutive k-mers of the sorted list; fetch
+                // their tax IDs and positions as one contiguous range.
+                idScratch.resize(candidates.size());
+                posScratch.resize(candidates.size());
+                deltaIdxReaders->fetchInfos(groupStartOrdinal, candidates.size(), idScratch.data());
+                deltaIdxReaders->fetchPoss(groupStartOrdinal, candidates.size(), posScratch.data());
+                for (size_t c = 0; c < candidates.size(); ++c) {
+                    candidates[c].tInfo.taxId = static_cast<TaxID>(idScratch[c]);
+                    candidates[c].tInfo.pos = posScratch[c];
                 }
 
                 filterCandidates(qKmer, candidates, filteredMatches, hammings);
@@ -522,13 +576,19 @@ bool KmerMatcher::matchKmersWithPos(
             }
         } // End of omp for (Iterating for splits)
         delete deltaIdxReaders;
+        if (cpuProfEnabled()) {
+            cpuProfDecodeNanos().fetch_add(tlsDecodeNanos, std::memory_order_relaxed);
+            cpuProfFetchNanos().fetch_add(tlsFetchNanos, std::memory_order_relaxed);
+            cpuProfHammingNanos().fetch_add(tlsHammingNanos, std::memory_order_relaxed);
+        }
     } // End of omp parallel
-        
+
     if (hasOverflow.load(std::memory_order_acquire) > 0) {
         return false;
     }
     std::cout << double(time(nullptr) - beforeSearch) << " s" << std::endl;
     printIoProf(double(time(nullptr) - beforeSearch), par.threads, ioNanos0, ioBytes0, pfChunks0);
+    printCpuProf(double(time(nullptr) - beforeSearch), par.threads, cpuDec0, cpuFetch0, cpuHam0);
     lastMatchCnt = totalMatches->startIndexOfReserve - matchCntBefore;
     totalMatchCnt += lastMatchCnt;
     return true;
@@ -798,6 +858,7 @@ void KmerMatcher::filterCandidates(
 ) {
     const size_t numCandidates = candidates.size();
     if (numCandidates == 0) return;
+    CpuPhaseTimer cpuTimer(&tlsHammingNanos);
 
     const uint64_t qVal = qKmer.value;
     const Kmer* candPtr = candidates.data();

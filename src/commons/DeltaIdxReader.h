@@ -244,6 +244,12 @@ private:
     uint8_t fetchLane = 0;
     size_t fetchBufStartElem = SIZE_MAX;  // file element index of the window start
     static constexpr size_t FETCH_SEEK_READ = 512; // elements per cold seek (4 KB)
+    // Lazy-mode position fetching: positions are fixed-width uint16, 1:1 with
+    // info ordinals, so posBuffer doubles as the seekable fetch window
+    // (nextPos() never runs in lazy mode). Cursor state mirrors fetchInfos'.
+    static constexpr size_t FETCH_WINDOW_POS = 131072; // 256 KB of uint16
+    size_t fetchPosCursorOrdinal = SIZE_MAX; // ordinal after the last fetched pos
+    size_t fetchPosBufStartElem = SIZE_MAX;  // file element index of the window start
 
     void fillValueBufferLazy() {
         CpuPhaseTimer timer(&tlsDecodeNanos);
@@ -689,14 +695,17 @@ public:
         }
     }
 
-    // Position-index variant: a plain (unpacked) info index read in lockstep
-    // with a separate per-k-mer position file.
+    // Position-index variant: an info index plus a separate per-k-mer position
+    // file, both 1:1 with the k-mer list. In lazy mode BOTH side streams are
+    // deferred to fetchInfos()/fetchPoss(), so info/pos regions that never
+    // match a query are never read.
     DeltaIdxReader(
         std::string deltaIdxFileName,
         std::string infoFileName,
         std::string posFileName,
         size_t valueBufferSize = 32768,
         size_t readBufferSize = 8192,
+        bool lazyInfo = false,
         bool deferInitialFill = false,
         bool prefetch = false)
         : deltaIdxFileName(deltaIdxFileName),
@@ -705,11 +714,16 @@ public:
         valueBufferSize(valueBufferSize),
         deltaIdxBuffer(deltaIdxFileName, readBufferSize, prefetch),
         infoMetadata(InfoIndex::loadMetadata(infoFileName)),
-        posBuffer(posFileName, readBufferSize, prefetch)
+        posBuffer(posFileName, lazyInfo ? FETCH_WINDOW_POS : readBufferSize, prefetch),
+        lazyInfo(lazyInfo)
     {
         lastValue = 0;
         valueCnt = 0;
-        valueBuffer = new Kmer[valueBufferSize];
+        if (lazyInfo) {
+            lazyValueBuffer = new uint64_t[valueBufferSize];
+        } else {
+            valueBuffer = new Kmer[valueBufferSize];
+        }
         hasPos = true;
         diffIdxFormat = loadDiffidxFormat(deltaIdxFileName);
         if (diffIdxFormat >= 1) {
@@ -724,21 +738,35 @@ public:
         // Position DBs pack their info index like any other DB; positions live
         // in a separate file read in lockstep with the (plain or packed) IDs.
         infoIsPacked = infoMetadata.isPacked();
+        constexpr size_t FETCH_WINDOW_WORDS = 32768;  // 256 KB
+        constexpr size_t FETCH_WINDOW_IDS = 65536;    // 256 KB
         if (infoIsPacked) {
             packedIdBits = infoMetadata.idBits;
             packedValuesPerWord = InfoIndex::idsPerWord(packedIdBits);
             packedIdMask = InfoIndex::maskForBits(packedIdBits);
-            const size_t wordBufferSize = std::max<size_t>(1, readBufferSize / 2);
-            packedInfoBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
-                                                                      wordBufferSize,
-                                                                      prefetch);
-            packedLane = packedValuesPerWord;
             totalValueNum = infoMetadata.idCount;
+            if (lazyInfo) {
+                fetchWordBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                                                                         FETCH_WINDOW_WORDS,
+                                                                         prefetch);
+            } else {
+                const size_t wordBufferSize = std::max<size_t>(1, readBufferSize / 2);
+                packedInfoBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                                                                          wordBufferSize,
+                                                                          prefetch);
+                packedLane = packedValuesPerWord;
+            }
         } else {
-            plainInfoBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
-                                                                  readBufferSize,
-                                                                  prefetch);
             totalValueNum = FileUtil::getFileSize(infoFileName) / sizeof(TaxID);
+            if (lazyInfo) {
+                fetchPlainBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                                                                      FETCH_WINDOW_IDS,
+                                                                      prefetch);
+            } else {
+                plainInfoBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                                                                      readBufferSize,
+                                                                      prefetch);
+            }
         }
         if (!deferInitialFill) {
             fillValueBuffer();
@@ -992,6 +1020,35 @@ public:
             }
         }
         fetchCursorOrdinal = startOrdinal + n;
+    }
+
+    // Lazy mode: read n positions starting at startOrdinal. Positions are
+    // fixed-width uint16, 1:1 with info ordinals, so the same
+    // continue-or-seek window logic as fetchInfos' plain path applies;
+    // posBuffer doubles as the fetch window (nextPos() never runs in lazy
+    // mode).
+    void fetchPoss(size_t startOrdinal, size_t n, uint16_t *out) {
+        CpuPhaseTimer timer(&tlsFetchNanos);
+        if (startOrdinal != fetchPosCursorOrdinal) {
+            const size_t bufElems = posBuffer.end - posBuffer.start;
+            if (fetchPosBufStartElem != SIZE_MAX
+                && startOrdinal >= fetchPosBufStartElem
+                && startOrdinal < fetchPosBufStartElem + bufElems) {
+                // Target is already buffered: reposition without a syscall.
+                posBuffer.p = posBuffer.start + (startOrdinal - fetchPosBufStartElem);
+            } else {
+                posBuffer.loadBufferAt(startOrdinal, std::max(n, FETCH_SEEK_READ));
+                fetchPosBufStartElem = startOrdinal;
+            }
+        }
+        for (size_t k = 0; k < n; ++k) {
+            if (unlikely(posBuffer.p >= posBuffer.end)) {
+                fetchPosBufStartElem += posBuffer.end - posBuffer.start;
+                posBuffer.loadBuffer();
+            }
+            out[k] = *posBuffer.p++;
+        }
+        fetchPosCursorOrdinal = startOrdinal + n;
     }
 
     Kmer  * getValueBuffer() {
