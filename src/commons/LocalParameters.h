@@ -127,18 +127,15 @@ public:
     PARAMETER(MIN_AVG_SCORE)
     // filter-candidates: coverage-based species filtering
     PARAMETER(MIN_ADJ_EVENNESS)
-    PARAMETER(COV_USE_ALL_HITS)
     PARAMETER(MIN_COUNT)
     PARAMETER(MIN_UNIQUE_RATIO)
-    PARAMETER(MIN_UNIQUE_COUNT)
+    PARAMETER(UNIQ_GATE_MIN_READS)
     PARAMETER(MIN_UNIQUE_TOP)
     PARAMETER(MIN_UNIQUE_AVG_SCORE)
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
     PARAMETER(MAX_TIE_CREDIT)
     PARAMETER(MIN_LOCI_FRAC)
     PARAMETER(MIN_UNIQ_ADJ_EVENNESS)
-    PARAMETER(MIN_STRONG_BREADTH_RATIO)
-    PARAMETER(STRONG_SCORE)
     PARAMETER(MIN_BREADTH_RATIO)
     PARAMETER(DROP_EMPTIED)
     // inspect-candidates: metric selection
@@ -295,18 +292,15 @@ public:
     bool candidateOnly; // create-candidates: write species-candidate DB and skip classification
     float minAvgScore;
     float minAdjEvenness;  // filter-candidates: remove species with adjustedEvenness below this
-    int covUseAllHits;     // filter-candidates: 1 = aggregate coverage over all candidate hits, 0 = top hit per read only
     int minCount;          // filter-candidates: min top-hit reads to keep a species (0 = disabled)
     float minUniqueRatio;  // filter-candidates: min unique-top fraction (uniqueTop/topReads) to keep a species (0 = disabled)
-    int minUniqueCount;    // filter-candidates: min top-hit reads before the --min-unique-ratio gate is applied (thin species are exempt)
+    int uniqGateMinReads;    // filter-candidates: min top-hit reads before the --min-unique-ratio gate is applied (thin species are exempt)
     int minUniqueTop;      // filter-candidates: min unique-top (sole winner) reads to keep a species (0 = disabled)
     float minUniqueAvgScore; // filter-candidates: min mean idScore of unique-top reads (anchor quality; 0 = disabled; species with no unique reads are not evaluable)
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
     int maxTieCredit;      // filter/inspect-candidates: reads tied across more than this many species credit no per-species metrics (conserved-region reads; 0 = disabled)
     float minLociFrac;     // filter-candidates: min fraction of credited reads carrying a genome position; ~0 means every match sits in non-representative strain content (DB-contamination signal). Auto-disabled when the DB stores no positions. 0 = disabled
     float minUniqAdjEvenness;    // filter-candidates: min adjusted evenness over unique-top reads' k-mer positions (outer gate, re-reads the DB; >=10 unique positioned reads only; 0 = disabled)
-    float minStrongBreadthRatio; // filter-candidates: min k/E window breadth of strong credited reads (score >= --strong-score; log10P guard; 0 = disabled)
-    float strongScore;           // filter-candidates: idScore (span-normalized for --seq-mode 3 records) at or above which a credited read counts as strong
     float minBreadthRatio; // filter-candidates: remove species whose credited reads' genome-window occupancy is below this fraction of the uniform-placement expectation (noise gate; 0 = disabled; guarded by log10P < -4)
     int dropEmptied;       // filter-candidates: 1 = drop every read whose candidates are all removed; 0 (default) = keep multi-species reads at their higher-rank LCA, discard only reads uniquely mapped to a removed species
     int inspectMacroCov;   // inspect-candidates: 1 = report genome-window occupancy (macroCov, k/E ratio, log10P)

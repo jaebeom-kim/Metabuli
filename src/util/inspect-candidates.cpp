@@ -79,6 +79,7 @@ namespace {
 
 struct SpeciesMetrics {
     uint64_t reads = 0;        // credited reads (top hit + within-margin ties)
+    uint64_t tieAwareReads = 0; // reads + --max-tie-credit-capped reads (uniqueness denominator)
     double scoreSum = 0.0;     // idScore sum over credited reads
     uint64_t uniqueTop = 0;    // reads where this species is the sole top (no tie)
     double uniqueScoreSum = 0.0; // idScore sum over those unique-top reads
@@ -215,16 +216,21 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         tieSetHist[tieCnt] += 1;
         if (tieCnt > maxTieSet) maxTieSet = tieCnt;
         // --max-tie-credit: a read tied across more than K species carries no
-        // species-level information; it credits nobody (it would otherwise
-        // inflate every tied species' reads/avgScore/breadth/unified).
+        // species-level information; it credits no reads/avgScore/breadth/
+        // unified. It still counts in the uniqueness denominator (tieAwareReads),
+        // matching filter-candidates: being tied IS the non-uniqueness signal.
         if (maxTieCredit > 0 && tieCnt > static_cast<size_t>(maxTieCredit)) {
             ++tieExcludedReads;
+            for (size_t ci = 0; ci < tieCnt; ++ci) {
+                stats[entry.candidates[ci].speciesId].tieAwareReads += 1;
+            }
             continue;
         }
         for (size_t ci = 0; ci < tieCnt; ++ci) {
             const SpeciesCandidate &cand = entry.candidates[ci];
             SpeciesMetrics &st = stats[cand.speciesId];
             st.reads += 1;
+            st.tieAwareReads += 1;
             st.scoreSum += cand.idScore;
             if ((doUnifiedScore || doAdjEvenness) && !cand.kmerPositions.empty()) {
                 // Full position histogram (saturating counts), as the classify
@@ -334,7 +340,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         }
         if (doUniqueRatio) {
             out << '\t' << st.uniqueTop << '\t'
-                << (st.reads > 0 ? static_cast<double>(st.uniqueTop) / static_cast<double>(st.reads) : 0.0);
+                << (st.tieAwareReads > 0 ? static_cast<double>(st.uniqueTop) / static_cast<double>(st.tieAwareReads) : 0.0);
             if (st.uniqueTop > 0) {
                 out << '\t' << st.uniqueScoreSum / static_cast<double>(st.uniqueTop);
             } else {

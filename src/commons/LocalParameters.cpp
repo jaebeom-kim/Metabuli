@@ -387,15 +387,15 @@ LocalParameters::LocalParameters() :
                  "^[0-1]$"),
         QUERY_FILE(QUERY_FILE_ID,
                  "--query-file",
-                 "Original query FASTA/Q for --unclassified (classify-candidates)",
-                 "Original query FASTA/Q read file(s) used to build the candidate DB, needed by --unclassified in classify-candidates. Comma-separate two files for paired-end.",
+                 "Original query FASTA/Q for --unclassified",
+                 "Original query FASTA/Q for --unclassified",
                  typeid(std::string),
                  (void *) &queryFile,
                  "^.*$"),
         EXP_TIEBREAK(EXP_TIEBREAK_ID,
                  "--exp-tiebreak",
-                 "Experiment: break true-vs-other species ties toward gated 'true' species (classify-candidates)",
-                 "classify-candidates experiment: before classification, score every candidate species over the reads it wins or ties for the top (same crediting as classification) and gate the set with --min-avg-score, --min-count, --min-unique-ratio (with --min-unique-count exemption), and --min-breadth-ratio. Species passing every active gate form the 'true' set; the rest are 'relatives'. A read whose tie set mixes true and relative species is resolved among the true members only (single survivor: that species; several: their LCA). Ties entirely within one group keep the normal LCA. Unlike filter-candidates nothing is removed: reads whose candidates are all relatives still classify normally. 0: off, 1: on",
+                 "Experiment: break true-vs-other species ties toward gated 'true' species",
+                 "Experiment: break true-vs-other species ties toward gated 'true' species",
                  typeid(int),
                  (void *) &expTieBreak,
                  "^[0-1]$"),
@@ -408,113 +408,92 @@ LocalParameters::LocalParameters() :
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_ADJ_EVENNESS(MIN_ADJ_EVENNESS_ID,
                 "--min-adj-evenness",
-                "Min. adjusted evenness of genome coverage (filter-candidates)",
-                "filter-candidates: remove candidate species whose genome coverage has an adjusted evenness below this value (0.0-1.0). Requires a candidate DB built with k-mer positions.",
+                "Min. adjusted evenness of genome coverage",
+                "Min. adjusted evenness of genome coverage",
                 typeid(float),
                 (void *) &minAdjEvenness,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
-        COV_USE_ALL_HITS(COV_USE_ALL_HITS_ID,
-                "--cov-use-all-hits",
-                "Coverage from all candidate hits (filter-candidates)",
-                "filter-candidates: 1 = aggregate genome coverage from all candidate species per read; 0 = use only the top-scoring candidate per read.",
-                typeid(int),
-                (void *) &covUseAllHits,
-                "^[0-1]$"),
         MIN_COUNT(MIN_COUNT_ID,
                 "--min-count",
-                "Min. top-hit reads to keep a species (filter-candidates)",
-                "filter-candidates: remove candidate species with fewer than this many top-hit (winning) reads. 0 disables the count filter.",
+                "Min. top-hit reads to keep a species",
+                "Min. top-hit reads to keep a species",
                 typeid(int),
                 (void *) &minCount,
                 "^[0-9]+$"),
         MIN_UNIQUE_RATIO(MIN_UNIQUE_RATIO_ID,
-                "--min-unique-ratio",
-                "Min. unique-top fraction to keep a species (filter-candidates)",
-                "filter-candidates: remove candidate species whose unique-top reads (sole top within --tie-ratio) are less than this fraction of the reads it wins. Removes genome-subset 'shadow' species that are only ever tied with a true species. 0 disables it.",
+                "--min-uniq-ratio",
+                "Min. unique-top fraction to keep a species",
+                "Min. unique-top fraction to keep a species",
                 typeid(float),
                 (void *) &minUniqueRatio,
                 "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
-        MIN_UNIQUE_COUNT(MIN_UNIQUE_COUNT_ID,
-                "--min-unique-count",
-                "Min. top-hit reads before --min-unique-ratio applies (filter-candidates)",
-                "filter-candidates: only apply the --min-unique-ratio gate to species with at least this many top-hit reads. Species with fewer top hits are exempt (the unique fraction is unreliable on thin evidence) and decided by the other gates.",
+        UNIQ_GATE_MIN_READS(UNIQ_GATE_MIN_READS_ID,
+                "--uniq-gate-min-reads",
+                "Min. top-hit reads before --min-unique-ratio applies",
+                "Min. top-hit reads before --min-unique-ratio applies",
                 typeid(int),
-                (void *) &minUniqueCount,
+                (void *) &uniqGateMinReads,
                 "^[0-9]+$"),
         MIN_UNIQUE_TOP(MIN_UNIQUE_TOP_ID,
-                "--min-unique-top",
-                "Min. unique-top reads to keep a species (filter-candidates)",
-                "filter-candidates: remove candidate species with fewer than this many unique-top reads (reads it wins as the sole candidate within --tie-ratio). 0 disables it.",
+                "--min-uniq-top",
+                "Min. unique-top reads to keep a species",
+                "Min. unique-top reads to keep a species",
                 typeid(int),
                 (void *) &minUniqueTop,
                 "^[0-9]+$"),
         MIN_UNIQUE_AVG_SCORE(MIN_UNIQUE_AVG_SCORE_ID,
-                "--min-unique-avg-score",
-                "Min. mean idScore of unique-top reads (filter-candidates)",
-                "filter-candidates: remove candidate species whose unique-top reads (sole winner within --tie-ratio) have a mean idScore below this value. Catches species whose credited average is propped up by high-scoring ties while their exclusive evidence is junk -- exactly the species EM cannot remove (unique reads anchor them). Species with no unique-top reads are not evaluable here. 0 disables.",
+                "--min-uniq-avg-score",
+                "Min. mean idScore of unique-top reads",
+                "Min. mean idScore of unique-top reads",
                 typeid(float),
                 (void *) &minUniqueAvgScore,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_UNIQUE_BREADTH_RATIO(MIN_UNIQUE_BREADTH_RATIO_ID,
-                "--min-unique-breadth-ratio",
-                "Min. genome-window breadth of unique-top reads (filter-candidates)",
-                "filter-candidates: per species, one locus per unique-top read (sole winner within --tie-ratio) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (k/E) AND the deficit is statistically significant (log10 tail probability < -4). Asks whether the species' exclusive evidence spreads over its own genome; a shadow species whose unique reads pile into a few divergent regions fails it. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
+                "--min-uniq-breadth-ratio",
+                "Min. ratio of observed to expected genomic window count (using only unique-top reads)",
+                "Min. ratio of observed to expected genomic window count (using only unique-top reads)",
                 typeid(float),
                 (void *) &minUniqueBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
                 "--max-tie-credit",
                 "Reads tied across more than this many species credit nothing (filter/inspect-candidates)",
-                "filter-candidates / inspect-candidates: a read whose top tie set spans more than this many species carries no species-level information (conserved-region read), so it is excluded from per-species crediting (reads, avgScore, uniqueness, breadth, unified). It otherwise inflates every tied species' metrics. Classification and the candidate DB contents are unaffected. 0 disables.",
+                "filter-candidates / inspect-candidates: a read whose top tie set spans more than this many species carries no species-level information (conserved-region read), so it is excluded from per-species crediting (reads, avgScore, breadth, unified) that it would otherwise inflate. It still counts in the uniqueness-ratio denominator, where being tied is the signal. Classification and the candidate DB contents are unaffected. 0 disables.",
                 typeid(int),
                 (void *) &maxTieCredit,
                 "^[0-9]+$"),
         MIN_LOCI_FRAC(MIN_LOCI_FRAC_ID,
                 "--min-loci-frac",
-                "Min. fraction of credited reads with a genome position (filter-candidates)",
-                "filter-candidates: remove candidate species whose credited reads almost never carry a genome position (lociReads/reads below this value). K-mer positions exist only for the species' representative genome, and a truly present organism always hits the shared backbone of its representative at some rate -- a species matched exclusively in non-representative strain content is another organism's sequence deposited in that strain's assembly (contamination/HGT/mislabel). Applied only to species with >= 10 credited reads, and auto-disabled when the candidate DB carries no positions at all. 0 disables.",
+                "Min. fraction of reads with a genome position",
+                "Min. fraction of reads with a genome position",
                 typeid(float),
                 (void *) &minLociFrac,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_UNIQ_ADJ_EVENNESS(MIN_UNIQ_ADJ_EVENNESS_ID,
                 "--min-uniq-adj-evenness",
-                "Min. adjusted evenness of unique-top reads' positions (filter-candidates)",
-                "filter-candidates: remove candidate species whose unique-top (sole winner) reads' k-mer positions have an adjusted evenness (observed bin-count entropy over the entropy expected from uniform placement) below this value. Applied only to species with at least 10 positioned unique-top reads. Outer gate: evaluated on the survivors after the score/count/uniqueness loop converges, re-reading the candidate DB for full positions. Needs a --kmer-pos candidate DB and genome sizes. 0 disables.",
+                "Min. adjusted evenness of genome coverage (using only unique-top reads)",
+                "Min. adjusted evenness of genome coverage (using only unique-top reads)",
                 typeid(float),
                 (void *) &minUniqAdjEvenness,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
-        MIN_STRONG_BREADTH_RATIO(MIN_STRONG_BREADTH_RATIO_ID,
-                "--min-strong-breadth-ratio",
-                "Min. genome-window breadth of strong credited reads (filter-candidates)",
-                "filter-candidates: per species, one locus per strong credited read (idScore >= --strong-score; span-normalized score for --seq-mode 3 records) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (k/E) AND the deficit is statistically significant (log10 tail probability < -4). A relative of a database-absent organism keeps broad weak coverage while its strong reads collapse into shared regions. Species with no strong positioned reads are not evaluable here. 0 disables.",
-                typeid(float),
-                (void *) &minStrongBreadthRatio,
-                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
-        STRONG_SCORE(STRONG_SCORE_ID,
-                "--strong-score",
-                "Score at or above which a credited read counts as strong (filter-candidates)",
-                "filter-candidates: idScore (span-normalized for --seq-mode 3 records) at or above which a credited read counts as strong evidence for the --min-strong-breadth-ratio gate.",
-                typeid(float),
-                (void *) &strongScore,
-                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_BREADTH_RATIO(MIN_BREADTH_RATIO_ID,
                 "--min-breadth-ratio",
-                "Min. genome-window breadth of credited reads (filter-candidates)",
-                "filter-candidates: noise gate. Per species, one locus per credited read (top hit + within-margin ties) is binned into genome windows; the species is removed when the occupied windows are below this fraction of the uniform-placement expectation (breadthRatio = k/E) AND the deficit is statistically significant (log10 tail probability < -4, so species with very few reads are never removed by this gate). Catches contamination-/shared-region-type species whose reads pile into a few genome regions. Needs a candidate DB with k-mer positions and genome sizes. 0 disables.",
+                "Min. ratio of observed to expected genomic window count",
+                "Min. ratio of observed to expected genomic window count",
                 typeid(float),
                 (void *) &minBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         DROP_EMPTIED(DROP_EMPTIED_ID,
                 "--drop-emptied",
-                "Drop reads whose candidates are all filtered out (filter-candidates)",
-                "filter-candidates: 1 = a read whose candidate species are all removed becomes unclassified. 0 (default) = keep such a read at its higher-rank LCA when it had >=2 tied species, and discard it only when it was uniquely mapped to a single removed species (preserves higher-rank recall).",
+                "Drop reads whose candidates are all filtered out",
+                "Drop reads whose candidates are all filtered out",
                 typeid(int),
                 (void *) &dropEmptied,
                 "^[0-1]$"),
         MACRO_COV(MACRO_COV_ID,
                 "--macro-cov",
-                "inspect-candidates: report genome-window occupancy of credited reads (0/1)",
-                "inspect-candidates: 1 = report per species the genome-window occupancy of one locus per credited read -- macroCov (windows/genomeWindows), ratio (windows/expected under uniform placement), and log10 of the uniform-placement tail probability. Needs a candidate DB with k-mer positions and genome sizes.",
+                "report genome-window occupancy of credited reads",
+                "report genome-window occupancy of credited reads",
                 typeid(int),
                 (void *) &inspectMacroCov,
                 "^[0-1]$"),
@@ -1010,7 +989,6 @@ LocalParameters::LocalParameters() :
     candidateOnly = false;
     minAdjEvenness = 0.5f;
     minEukContigLen = 0;
-    covUseAllHits = 1;
     inspectMacroCov = 0;
     inspectMacroStrongCov = 0.0f;
     inspectAvgScore = 0;
@@ -1025,8 +1003,6 @@ LocalParameters::LocalParameters() :
     maxTieCredit = 0;
     minLociFrac = 0.0f;
     minUniqAdjEvenness = 0.0f;
-    minStrongBreadthRatio = 0.0f;
-    strongScore = 0.9f;
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
@@ -1235,7 +1211,7 @@ LocalParameters::LocalParameters() :
     classifyCandidates.push_back(&EXP_TIEBREAK);
     classifyCandidates.push_back(&MIN_COUNT);
     classifyCandidates.push_back(&MIN_UNIQUE_RATIO);
-    classifyCandidates.push_back(&MIN_UNIQUE_COUNT);
+    classifyCandidates.push_back(&UNIQ_GATE_MIN_READS);
     classifyCandidates.push_back(&MIN_BREADTH_RATIO);
 
     // create-candidates (generates the species-candidate DB only)
@@ -1273,18 +1249,15 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MAX_E_VALUE);
     filterCandidates.push_back(&MIN_AVG_SCORE);
     filterCandidates.push_back(&MIN_ADJ_EVENNESS);
-    filterCandidates.push_back(&COV_USE_ALL_HITS);
     filterCandidates.push_back(&MIN_COUNT);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
-    filterCandidates.push_back(&MIN_UNIQUE_COUNT);
+    filterCandidates.push_back(&UNIQ_GATE_MIN_READS);
     filterCandidates.push_back(&MIN_UNIQUE_TOP);
     filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MAX_TIE_CREDIT);
     filterCandidates.push_back(&MIN_LOCI_FRAC);
     filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);
-    filterCandidates.push_back(&MIN_STRONG_BREADTH_RATIO);
-    filterCandidates.push_back(&STRONG_SCORE);
     filterCandidates.push_back(&MIN_BREADTH_RATIO);
     filterCandidates.push_back(&DROP_EMPTIED);
     filterCandidates.push_back(&TIE_RATIO);

@@ -19,7 +19,7 @@ int classifyCandidates(int argc, const char **argv, const Command& command) {
     // --exp-tiebreak gate defaults (parity with filter-candidates)
     par.minCount = 0;
     par.minUniqueRatio = 0.0f;
-    par.minUniqueCount = 10;
+    par.uniqGateMinReads = 10;
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 

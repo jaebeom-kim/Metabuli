@@ -28,15 +28,7 @@ namespace {
 constexpr size_t COVERAGE_BIN_COUNT = 65536;
 constexpr size_t MAX_REPORT_ROWS = 50;
 
-// Genome sizes come from loadSpeciesGenomeSizes (common.cpp), which checks the
-// DB top level and each kmer-lists/<name>/ directory.
 
-// Number of distinct species in a read's tie set: the top candidate plus any
-// candidate within its tie margin. Mirrors chooseBestTaxonFromCandidates
-// (score-dependent myTieRatio), so we can predict whether classify-candidates
-// would resolve the read to a single species (size 1) or an LCA of >=2 species.
-// Approximation: uses idScore only (not subScore/priority taxa), so callers
-// should use the same --tie-ratio / --min-score they pass to classify-candidates.
 size_t tieSetDistinctSpecies(const std::vector<SpeciesCandidate> &cands,
                              float tieRatio, float minScore,
                              bool useEvalue, float logMaxE) {
@@ -57,34 +49,6 @@ size_t tieSetDistinctSpecies(const std::vector<SpeciesCandidate> &cands,
     return tied.size();
 }
 
-// -------- Iterative top-hit average score + read count + genome coverage --------
-//
-// Iterative because removing a species reshuffles which species is each read's top hit.
-// Each round assigns every read to its best surviving candidate -- plus any survivor
-// whose idScore ties with it within --tie-ratio -- and scores each species over the
-// reads it wins or ties for the top (not an average over all candidate occurrences).
-// Crediting near-ties keeps a real species from being dropped when it narrowly loses
-// reads to a near-identical sibling; --tie-ratio 1.0 restores strict top-hit-only
-// scoring. A species is dropped when no read counts toward it, when its mean idScore
-// over those reads is below --min-avg-score, when it counts for fewer than --min-count
-// reads, or when its unique-top fraction (reads it wins as the sole top / reads it
-// wins) is below --min-unique-ratio -- which removes genome-subset "shadow" species
-// that are only ever tied with a true species and would otherwise force genus-level
-// LCAs. The uniqueness gate is applied only to species with at least
-// --min-unique-count top hits, since the fraction is unreliable on thin evidence.
-// --min-unique-top is an absolute floor on sole-winner reads, and
-// --min-unique-breadth-ratio additionally requires those sole-winner reads to
-// spread over the species' genome (k/E with the same log10P guard as the
-// credited-read breadth gate). --max-tie-credit excludes reads whose tie set
-// spans more than K surviving species from ALL crediting (score, count,
-// uniqueness, breadth): such conserved-region reads carry no species-level
-// information yet would inflate every tied species' metrics.
-// All active gates are conjunctive (AND). Reads whose winner is dropped are
-// rescued onto their next-best survivor. The loop repeats to a fixpoint. Coverage/evenness
-// (--min-adj-evenness, needs k-mer positions + genome sizes) is a coarser outer gate:
-// after score+count converge it is evaluated once on the survivors, and if it removes
-// any species the score+count loop is re-converged. Kept species therefore satisfy all
-// active thresholds simultaneously under one consistent assignment.
 std::unordered_set<TaxID> filterByScoreAndCoverage(
     CandidateDBReader &reader,
     size_t entryCount,
@@ -96,10 +60,9 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     const float logMaxEValue = useEvalueFilter ? static_cast<float>(std::log(par.maxEValue)) : 0.0f;
     const float minAdjEvenness = par.minAdjEvenness;
     const uint64_t minCount = par.minCount < 0 ? 0 : static_cast<uint64_t>(par.minCount);
-    const bool useAllHits = par.covUseAllHits != 0;
     const float tieRatio = par.tieRatio; // credit near-ties within this margin (1.0 = strict top hit)
     const float minUniqueRatio = par.minUniqueRatio; // min unique-top fraction (0 = disabled)
-    const uint64_t minUniqueCount = par.minUniqueCount < 0 ? 0 : static_cast<uint64_t>(par.minUniqueCount); // min top hits before the ratio gate applies
+    const uint64_t uniqGateMinReads = par.uniqGateMinReads < 0 ? 0 : static_cast<uint64_t>(par.uniqGateMinReads); // min top hits before the ratio gate applies
     const float minBreadthRatio = par.minBreadthRatio; // noise gate: min k/E window breadth of credited reads (0 disables)
     const uint64_t minUniqueTop = par.minUniqueTop < 0 ? 0 : static_cast<uint64_t>(par.minUniqueTop); // min sole-winner reads (0 disables)
     const float minUniqueAvgScore = par.minUniqueAvgScore; // min mean idScore of sole-winner reads (0 disables)
@@ -109,8 +72,6 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     constexpr uint64_t LOCI_FRAC_MIN_READS = 10; // species with fewer credited reads are exempt
     const float minUniqAdjEvenness = par.minUniqAdjEvenness; // min adjusted evenness of unique-top reads (outer gate, 0 = off)
     constexpr uint64_t UNIQ_EVENNESS_MIN_READS = 10; // species with fewer positioned unique-top reads are exempt
-    const float minStrongBreadthRatio = par.minStrongBreadthRatio; // min k/E breadth of strong credited reads (0 = off)
-    const float strongScoreThr = par.strongScore; // credited read counts as strong at/above this score
     // Significance guard for the breadth gate: a species is only removed when its
     // window deficit is also statistically significant, so species with very few
     // reads (e.g. a single read: log10P = 0) can never be condemned by breadth.
@@ -125,7 +86,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::cout << "Min. unique-top ratio  : " << minUniqueRatio
               << (minUniqueRatio <= 0.0f ? " (uniqueness filter disabled)" : "") << std::endl;
     if (minUniqueRatio > 0.0f) {
-        std::cout << "Min. reads for uniq gate: " << minUniqueCount
+        std::cout << "Min. reads for uniq gate: " << uniqGateMinReads
                   << " (species with fewer top hits are exempt)" << std::endl;
     }
     std::cout << "Min. unique-top reads  : " << minUniqueTop
@@ -140,18 +101,12 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
               << (minBreadthRatio <= 0.0f ? " (breadth gate disabled)" : " (with log10P < -4)") << std::endl;
     std::cout << "Min. uniq adj evenness : " << minUniqAdjEvenness
               << (minUniqAdjEvenness <= 0.0f ? " (uniq-evenness gate disabled)" : " (>=10 positioned unique reads only)") << std::endl;
-    std::cout << "Min. strong breadth    : " << minStrongBreadthRatio
-              << (minStrongBreadthRatio <= 0.0f ? " (strong-breadth gate disabled)" : " (with log10P < -4)") << std::endl;
-    if (minStrongBreadthRatio > 0.0f) {
-        std::cout << "Strong score threshold : " << strongScoreThr << std::endl;
-    }
     std::cout << "Min. positioned frac   : " << minLociFrac
               << (minLociFrac <= 0.0f ? " (loci-frac gate disabled)" : " (>=10 credited reads only)") << std::endl;
     std::cout << "Max. tie-set to credit : " << maxTieCredit
               << (maxTieCredit == 0 ? " (no tie-set cap)" : " (larger tie sets credit no species)") << std::endl;
     std::cout << "Score tie ratio        : " << tieRatio
               << (tieRatio >= 1.0f ? " (top hit per read only)" : " (credit hits within margin of the top)") << std::endl;
-    std::cout << "Coverage aggregation   : " << (useAllHits ? "all candidate hits" : "top hit per read only") << std::endl;
 
     // --- Load each read's candidate (speciesId, idScore, locus) list once, best-first ---
     // Score and count are then iterated in RAM; the single locus per candidate
@@ -161,7 +116,6 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
         TaxID sp;
         float score;
         uint16_t locus; // coverageLocus of the candidate's position bins (0 = none)
-        bool strong;    // score (span-normalized for --seq-mode 3 records) >= --strong-score
     };
     std::vector<std::vector<CandidateHit>> reads(entryCount);
     std::unordered_set<TaxID> alive;
@@ -180,13 +134,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                 }
                 const uint16_t locus = coverageLocus(candidate.kmerPositions);
                 anyPositions = anyPositions || (locus != 0);
-                const float strongBasis = entry.seqMode == 3
-                    ? spanNormalizedScore(candidate.idScore,
-                                          static_cast<int>(entry.queryLength),
-                                          static_cast<int>(candidate.coveredSpan))
-                    : candidate.idScore;
-                r.push_back({candidate.speciesId, candidate.idScore, locus,
-                             strongBasis >= strongScoreThr});
+                r.push_back({candidate.speciesId, candidate.idScore, locus});
                 alive.insert(candidate.speciesId);
             }
         }
@@ -200,11 +148,13 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     // Per-species score/count from the most recent assignment (kept for reporting).
     std::unordered_map<TaxID, double> speciesScoreSum;
     std::unordered_map<TaxID, uint64_t> speciesScoreCount;
+    // Uniqueness denominator when --max-tie-credit is on: like speciesScoreCount
+    // but ALSO counts capped reads, whose huge tie sets are exactly the
+    // non-uniqueness the ratio measures (maintained only with the cap active).
+    std::unordered_map<TaxID, uint64_t> speciesTieAwareCount;
     std::unordered_map<TaxID, uint64_t> speciesUniqueCount; // reads where sp is the sole top (no tie)
     std::unordered_map<TaxID, double> speciesUniqueScoreSum; // idScore sum over those sole-winner reads
     std::unordered_map<TaxID, uint64_t> speciesLociCount; // credited reads whose hit carries a position
-    std::unordered_map<TaxID, uint32_t> speciesStrongLoci;           // strong credited reads with a position
-    std::unordered_map<TaxID, std::bitset<256>> speciesStrongWindows; // windows their loci occupy
     // Unique-top breadth (--min-unique-breadth-ratio): one locus per sole-winner read.
     std::unordered_map<TaxID, uint32_t> speciesUniqueLoci;
     std::unordered_map<TaxID, std::bitset<256>> speciesUniqueWindows;
@@ -212,7 +162,7 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     size_t removedByBreadth = 0, removedByUniqueTop = 0, removedByUniqueBreadth = 0;
     size_t removedByUniqueAvg = 0;
     size_t removedByLociFrac = 0;
-    size_t removedByStrongBreadth = 0, removedByUniqEvenness = 0;
+    size_t removedByUniqEvenness = 0;
     size_t uniqEvennessRounds = 0;
     size_t scoreRounds = 0, coverageRounds = 0, breadthRounds = 0;
 
@@ -225,11 +175,10 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
         while (true) {
             speciesScoreSum.clear();
             speciesScoreCount.clear();
+            speciesTieAwareCount.clear();
             speciesUniqueCount.clear();
             speciesUniqueScoreSum.clear();
             speciesLociCount.clear();
-            speciesStrongLoci.clear();
-            speciesStrongWindows.clear();
             speciesUniqueLoci.clear();
             speciesUniqueWindows.clear();
             for (const std::vector<CandidateHit> &r : reads) {
@@ -256,12 +205,29 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                     }
                     ++withinMargin;
                 }
+                if (withinMargin == 0) {
+                    continue;
+                }
                 // --max-tie-credit: a read tied across more than K surviving species
-                // carries no species-level information and credits nobody. Evaluated
-                // per round: as species are removed, a capped read's tie set can
-                // shrink below K and the read regains its vote.
-                if (withinMargin == 0
-                    || (maxTieCredit > 0 && withinMargin > maxTieCredit)) {
+                // carries no species-level information and credits no score/count/
+                // breadth. It DOES count in the uniqueness denominator: being tied
+                // across many species is exactly the non-uniqueness the ratio
+                // measures, and skipping it would bias uniqueRatio upward and let a
+                // conserved-region species dodge the gate via the
+                // --uniq-gate-min-reads exemption. Evaluated per round: as species
+                // are removed, a capped read's tie set can shrink below K and the
+                // read regains its full vote.
+                if (maxTieCredit > 0 && withinMargin > maxTieCredit) {
+                    size_t counted = 0;
+                    for (const CandidateHit &hit : r) {
+                        if (alive.count(hit.sp) == 0) {
+                            continue;
+                        }
+                        speciesTieAwareCount[hit.sp] += 1;
+                        if (++counted == withinMargin) {
+                            break;
+                        }
+                    }
                     continue;
                 }
                 // Pass 2: credit the top hit plus any near-tie above the margin, so a
@@ -274,12 +240,11 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                     }
                     speciesScoreSum[hit.sp] += hit.score;
                     speciesScoreCount[hit.sp] += 1;
+                    if (maxTieCredit > 0) {
+                        speciesTieAwareCount[hit.sp] += 1;
+                    }
                     if (hit.locus != 0) {
                         speciesLociCount[hit.sp] += 1;
-                        if (minStrongBreadthRatio > 0.0f && hit.strong) {
-                            speciesStrongLoci[hit.sp] += 1;
-                            speciesStrongWindows[hit.sp].set(hit.locus >> 8);
-                        }
                     }
                     if (++credited == withinMargin) {
                         break;
@@ -321,10 +286,17 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                 }
                 // Only judge uniqueness with enough top hits; the unique fraction is
                 // unreliable on thin evidence, so species with fewer are exempt.
-                if (minUniqueRatio > 0.0f && c >= minUniqueCount) {
+                // With the tie cap on, the denominator (and the exemption) includes
+                // capped reads so tie-heavy species cannot look artificially unique.
+                uint64_t cAll = c;
+                if (maxTieCredit > 0) {
+                    const auto tIt = speciesTieAwareCount.find(sp);
+                    cAll = (tIt == speciesTieAwareCount.end()) ? 0 : tIt->second;
+                }
+                if (minUniqueRatio > 0.0f && cAll >= uniqGateMinReads) {
                     const auto uIt = speciesUniqueCount.find(sp);
                     const uint64_t u = (uIt == speciesUniqueCount.end()) ? 0 : uIt->second;
-                    const double uniqueFraction = static_cast<double>(u) / static_cast<double>(c);
+                    const double uniqueFraction = static_cast<double>(u) / static_cast<double>(cAll);
                     if (uniqueFraction < static_cast<double>(minUniqueRatio)) {
                         toRemove.push_back(sp);
                         ++removedByUniqueRatio;
@@ -373,30 +345,6 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                         toRemove.push_back(sp);
                         ++removedByLociFrac;
                         continue;
-                    }
-                }
-                // Strong-read breadth: a relative of a database-absent organism keeps
-                // broad weak coverage while its strong (near-exact) reads collapse
-                // into the regions it shares with the absent organism. Same k/E model
-                // and log10P guard as the credited-read breadth gate; species with no
-                // strong positioned reads are not evaluable here.
-                if (minStrongBreadthRatio > 0.0f) {
-                    const auto slIt = speciesStrongLoci.find(sp);
-                    const auto gsIt = sp2genomeSize.find(sp);
-                    if (slIt != speciesStrongLoci.end() && slIt->second > 0
-                        && gsIt != sp2genomeSize.end() && gsIt->second > 0) {
-                        const int windowCnt = genomeWindowCount(gsIt->second);
-                        if (windowCnt >= 2) {
-                            const uint32_t sn = slIt->second;
-                            const int sk = static_cast<int>(speciesStrongWindows[sp].count());
-                            const double ratio = breadthRatio(windowCnt, sk, sn);
-                            if (ratio >= 0.0 && ratio < static_cast<double>(minStrongBreadthRatio)
-                                && breadthLog10P(windowCnt, sk, sn) < BREADTH_LOG10P_GUARD) {
-                                toRemove.push_back(sp);
-                                ++removedByStrongBreadth;
-                                continue;
-                            }
-                        }
                     }
                 }
                 // Unique-top breadth: does the species' exclusive evidence spread over
@@ -608,15 +556,12 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                 if (!reader.getByIndex(i, entry, 0)) {
                     continue;
                 }
-                bool topTaken = false;
                 for (const SpeciesCandidate &candidate : entry.candidates) {
                     if (alive.count(candidate.speciesId) == 0
                         || (useEvalueFilter && candidate.logE > logMaxEValue)) {
                         continue; // removed / E-value-failing candidates do not contribute
                     }
-                    const bool isTop = !topTaken;
-                    topTaken = true;
-                    if ((useAllHits || isTop) && !candidate.kmerPositions.empty()) {
+                    if (!candidate.kmerPositions.empty()) {
                         std::vector<uint8_t> &bins = sp2bins[candidate.speciesId];
                         if (bins.empty()) {
                             bins.resize(COVERAGE_BIN_COUNT, 0);
@@ -628,9 +573,6 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
                         }
                         sp2readCnt[candidate.speciesId] += 1;
                         sp2readLen[candidate.speciesId] += entry.queryLength;
-                    }
-                    if (!useAllHits) {
-                        break; // top surviving candidate only
                     }
                 }
             }
@@ -681,7 +623,6 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
     std::cout << "Species removed (unique-top): " << removedByUniqueTop << std::endl;
     std::cout << "Species removed (uniq-score): " << removedByUniqueAvg << std::endl;
     std::cout << "Species removed (loci-frac) : " << removedByLociFrac << std::endl;
-    std::cout << "Species removed (strong-br) : " << removedByStrongBreadth << std::endl;
     std::cout << "Species removed (uniq-even) : " << removedByUniqEvenness << std::endl;
     std::cout << "Species removed (uniq-breadth): " << removedByUniqueBreadth << std::endl;
     std::cout << "Species removed (no reads)  : " << removedByNoReads << std::endl;
@@ -707,7 +648,13 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
         const double avg = (c > 0) ? speciesScoreSum[sp] / static_cast<double>(c) : 0.0;
         const auto uIt = speciesUniqueCount.find(sp);
         const uint64_t u = (uIt == speciesUniqueCount.end()) ? 0 : uIt->second;
-        const double uRatio = (c > 0) ? static_cast<double>(u) / static_cast<double>(c) : 0.0;
+        // Same denominator the gate used: capped reads included when the cap is on.
+        uint64_t cAll = c;
+        if (maxTieCredit > 0) {
+            const auto tIt = speciesTieAwareCount.find(sp);
+            cAll = (tIt == speciesTieAwareCount.end()) ? 0 : tIt->second;
+        }
+        const double uRatio = (cAll > 0) ? static_cast<double>(u) / static_cast<double>(cAll) : 0.0;
         std::cout << sp << '\t' << c << '\t' << avg << '\t' << u << '\t' << uRatio << std::endl;
     }
     if (survivors.size() > MAX_REPORT_ROWS) {
@@ -727,25 +674,25 @@ std::unordered_set<TaxID> filterByScoreAndCoverage(
 // The input DB is left untouched.
 int filterCandidates(int argc, const char **argv, const Command &command) {
     LocalParameters &par = LocalParameters::getLocalInstance();
-    par.minAvgScore = 0.0f;
+    // Defaults verified on benchmark data (sample0 true/relative/noise analysis).
+    par.minAvgScore = 0.25f;
     par.minAdjEvenness = 0.5f;
-    par.covUseAllHits = 1;
     par.minCount = 0;
-    par.minUniqueRatio = 0.0f;
-    par.minUniqueCount = 10;
-    par.minBreadthRatio = 0.0f; // noise gate off by default; 0.2 verified safe on benchmark data
-    par.minUniqueTop = 0;
-    par.minUniqueAvgScore = 0.0f;
-    par.minLociFrac = 0.0f;
-    par.minUniqAdjEvenness = 0.0f;
-    par.minStrongBreadthRatio = 0.0f;
-    par.strongScore = 0.9f;
-    par.minUniqueBreadthRatio = 0.0f;
-    par.dropEmptied = 0;
+    par.minUniqueRatio = 0.001f;
+    par.uniqGateMinReads = 10;
+    par.minBreadthRatio = 0.2f;
+    par.minUniqueTop = 3;
+    par.minUniqueAvgScore = 0.4f;
+    par.minLociFrac = 0.05f;
+    par.minUniqAdjEvenness = 0.4f;
+    par.minUniqueBreadthRatio = 0.1f;
+    par.dropEmptied = 1;
     par.tieRatio = 0.99;   // matches setClassifyDefaults (classify-candidates)
-    par.minScore = 0.0f;   // matches setClassifyDefaults (classify-candidates)
-    par.maxEValue = 1;     // matches setClassifyDefaults: filter sees the same candidates classify-candidates will use (-e 0 disables)
-    setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
+    par.minScore = 0.1f;   // stricter than classify's default: candidates below this are noise for filtering
+    par.maxEValue = 0.1;   // stricter than classify's default (-e 0 disables)
+    setCpuThreadDefault(par);
+    par.threads = std::min(par.threads, 64); // filtering gains little past 64 threads
+
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
     const std::string inputDb = par.filenames[0];

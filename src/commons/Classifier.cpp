@@ -1168,7 +1168,7 @@ void Classifier::assignTaxonomy(const MatchType *matchList,
 // resolves (same --min-score/--max-evalue candidate filter, --score-mode, and
 // scaled tie margin) -- then gate the set with the filter-candidates
 // thresholds (--min-avg-score, --min-count, --min-unique-ratio with the
-// --min-unique-count exemption, --min-breadth-ratio with the log10P guard).
+// --uniq-gate-min-reads exemption, --min-breadth-ratio with the log10P guard).
 // Survivors are ORed into the priority lookup as "true" species, so a read tie
 // mixing true and other species resolves among the true members only. Unlike
 // filter-candidates nothing is removed: a read whose tie set is entirely
@@ -1183,7 +1183,7 @@ void Classifier::buildTrueSpeciesTieLookup(
     const float minAvgScore = par.minAvgScore;
     const uint64_t minCount = par.minCount < 0 ? 0 : static_cast<uint64_t>(par.minCount);
     const float minUniqueRatio = par.minUniqueRatio;
-    const uint64_t minUniqueCount = par.minUniqueCount < 0 ? 0 : static_cast<uint64_t>(par.minUniqueCount);
+    const uint64_t uniqGateMinReads = par.uniqGateMinReads < 0 ? 0 : static_cast<uint64_t>(par.uniqGateMinReads);
     const float minBreadthRatio = par.minBreadthRatio;
     constexpr double BREADTH_LOG10P_GUARD = -4.0; // same significance guard as filter-candidates
     const bool useEvalueFilter = par.maxEValue > 0;
@@ -1197,7 +1197,7 @@ void Classifier::buildTrueSpeciesTieLookup(
     std::cout << "Min. unique-top ratio  : " << minUniqueRatio
               << (minUniqueRatio <= 0.0f ? " (uniqueness gate disabled)" : "") << std::endl;
     if (minUniqueRatio > 0.0f) {
-        std::cout << "Min. reads for uniq gate: " << minUniqueCount
+        std::cout << "Min. reads for uniq gate: " << uniqGateMinReads
                   << " (species with fewer top hits are exempt)" << std::endl;
     }
     std::cout << "Min. breadth ratio     : " << minBreadthRatio
@@ -1292,7 +1292,7 @@ void Classifier::buildTrueSpeciesTieLookup(
             ++rejectedByCount;
             continue;
         }
-        if (minUniqueRatio > 0.0f && st.count >= minUniqueCount) {
+        if (minUniqueRatio > 0.0f && st.count >= uniqGateMinReads) {
             const double uniqueFraction = static_cast<double>(st.uniqueCount) / static_cast<double>(st.count);
             if (uniqueFraction < static_cast<double>(minUniqueRatio)) {
                 ++rejectedByUniqueness;
