@@ -11,7 +11,7 @@
 #include <cstdint>
 using namespace std;
 
-enum class ReportType { Default, EM, EM_RECLASSIFY };
+enum class ReportType { Default };
 class Reporter {
 private:
     const LocalParameters & par;
@@ -23,16 +23,10 @@ private:
     string reportFileName;
     string readClassificationFileName;
 
-    // EM output
-    string mappingResFileName;
-    string reportFileName_em;
-    string reportFileName_em_reclassify;   
-    string reclassifyFileName;
     string speciesCandidateFileName;
-    
+
     ofstream readClassificationFile;
     CandidateDBWriter *speciesCandidateWriter = nullptr;
-    WriteBuffer<MappingRes> * mappingResBuffer = nullptr;
     bool isFirstTime = true;
     unordered_map<TaxID, TaxID> originalTaxIdCache;
     unordered_map<TaxID, string> rankCache;
@@ -48,10 +42,6 @@ public:
     ~Reporter() {
         closeSpeciesCandidateFile();
         delete speciesCandidateWriter;
-        if (mappingResBuffer) {
-            mappingResBuffer->flush();
-            delete mappingResBuffer;
-        }
     }
     
 
@@ -137,31 +127,6 @@ public:
     void writeSpeciesCandidates(const vector<Query> & queryList, uint32_t offset);
     void closeSpeciesCandidateFile();
 
-    void freeMappingWriteBuffer() {
-        if (mappingResBuffer) {
-            mappingResBuffer->flush();
-            delete mappingResBuffer;
-            mappingResBuffer = nullptr;
-        }
-    }
-    
-    void writeMappings(
-        const std::vector<Query> & queryList,
-        uint32_t offset) 
-    {   
-        for (size_t i = 0; i < queryList.size(); ++i) {
-            if (queryList[i].classification != 0) {
-                for (const auto &sp2score : queryList[i].species2Score) {
-                    MappingRes mappingRes(i + offset, sp2score.first, sp2score.second);
-                    mappingResBuffer->write(&mappingRes);
-                }
-            }                
-        }
-        mappingResBuffer->flush();
-    }
-
-    void writeReclassifyResults(const std::vector<Classification> & results);
-
     void filterClassificationFile(
         const std::string& inputFilePath,
         const std::string& outputFilePath,
@@ -208,10 +173,6 @@ public:
 
     std::string getClassificationFileName() const {
         return readClassificationFileName;
-    }
-
-    std::string getMappingFileName() const {
-        return mappingResFileName;
     }
 
     std::string getSpeciesCandidateFileName() const {

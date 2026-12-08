@@ -46,7 +46,6 @@ void setClassifyDefaults(LocalParameters & par){
     // unexposed experimental parameters
     par.spaceMask = "";
     par.useAllMatches = 0;
-    par.em = false;
     par.pmdKmer = 0;
     par.disableTrimming = 0;
 }

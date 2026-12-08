@@ -106,7 +106,6 @@ public:
     PARAMETER(PRINT_LINEAGE)
     PARAMETER(MAX_SHIFT)
     PARAMETER(GAP_PENALTY)
-    PARAMETER(EM)
     PARAMETER(NEIGHBOR_KMERS)
     PARAMETER(PMD_KMER)
     PARAMETER(DISABLE_TRIMMING)
@@ -212,7 +211,6 @@ public:
     PARAMETER(OUT_SUB_DB)
 
     // reformat-db: dedup identical k-mers (format 2)
-    PARAMETER(DEDUP_KMERS)
 
     // Lazy reference-info reads during k-mer search
     PARAMETER(LAZY_INFO)
@@ -272,7 +270,6 @@ public:
     int printLineage;
     int maxShift;
     int gapPenalty;
-    bool em;
     int pmdKmer;
     int disableTrimming;
     int scoreMode;
@@ -375,7 +372,6 @@ public:
 
     // reformat-db: 1 = store each distinct k-mer value once plus a same-value
     // bitmap (Diffidx_format 2) instead of repeating values per tax ID
-    int dedupKmers;
 
     // 1: fetch reference tax IDs only for AA-matched k-mer groups (default);
     // 0: stream them alongside the metamers (pre-lazy behavior)

@@ -18,7 +18,6 @@ int createCandidates(int argc, const char **argv, const Command &command) {
     setClassifyDefaults(par);
     par.candidateOnly = true;
     par.storeKmerPos = 0;
-    par.em = false;
     par.topSpecies = 5; // default candidates stored per read below the top tie set (ties are always stored); overridable
     par.minScoreRatio = 0.6f; // below-tie candidates need idScore >= 60% of the top; --min-score-ratio 0 disables
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)

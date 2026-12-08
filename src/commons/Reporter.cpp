@@ -163,13 +163,6 @@ Reporter::Reporter(const LocalParameters &par, TaxonomyWrapper *taxonomy, const 
                     ? outDir + "/" + jobId + "_species_candidates"
                     : par.mappingOutput;
             }
-            if (par.em) {
-                reportFileName_em            = outDir + "/" + jobId + "_EM_report.tsv";
-                reportFileName_em_reclassify = outDir + "/" + jobId + "_EM+reclassify_report.tsv";
-                reclassifyFileName           = outDir + "/" + jobId + "_EM+reclassify_results.tsv";
-                mappingResFileName           = outDir + "/" + jobId + "_mapping_results.txt";
-                mappingResBuffer = new WriteBuffer<MappingRes>(mappingResFileName, 1000000);
-            }
         }
     }    
 }
@@ -362,10 +355,6 @@ void Reporter::writeReportFile(
     FILE *fp = nullptr;
     if (reportType == ReportType::Default) {
         fp = fopen(reportFileName.c_str(), "w");
-    } else if (reportType == ReportType::EM) {
-        fp = fopen(reportFileName_em.c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        fp = fopen(reportFileName_em_reclassify.c_str(), "w");
     }
     fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\tavg_score\trank\ttaxID\tname\n");
     writeReport(fp, cladeCounts, taxon2avgScore, numOfQuery);
@@ -382,10 +371,6 @@ void Reporter::writeReportFile(
         } else {
             kronaFile = fopen((outDir + "/" + jobId + "_krona.html").c_str(), "w");
         }
-    } else if (reportType == ReportType::EM) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM_krona.html").c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM+reclassify_krona.html").c_str(), "w");
     }
     if (kronaFile == nullptr) {
         Debug(Debug::ERROR) << "Could not open Krona file for writing: " << kronaFileName << "\n";
@@ -409,10 +394,6 @@ void Reporter::writeReportFile(
     FILE *fp = nullptr;
     if (reportType == ReportType::Default) {
         fp = fopen(reportFileName.c_str(), "w");
-    } else if (reportType == ReportType::EM) {
-        fp = fopen(reportFileName_em.c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        fp = fopen(reportFileName_em_reclassify.c_str(), "w");
     }
     fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tname\n");
     writeReport(fp, cladeCounts, numOfQuery);
@@ -429,10 +410,6 @@ void Reporter::writeReportFile(
         } else {
             kronaFile = fopen((outDir + "/" + jobId + "_krona.html").c_str(), "w");
         }
-    } else if (reportType == ReportType::EM) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM_krona.html").c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM+reclassify_krona.html").c_str(), "w");
     }
     if (kronaFile == nullptr) {
         Debug(Debug::ERROR) << "Could not open Krona file for writing: " << kronaFileName << "\n";
@@ -548,7 +525,6 @@ void Reporter::writeReport(
 // {
 //     std::unordered_map<TaxID, std::vector<TaxID>> parentToChildren = taxonomy->getParentToChildren();
 //     unordered_map<TaxID, TaxonCounts> cladeCounts = taxonomy->getCladeProbs(taxCnt, parentToChildren);
-//     FILE *fp = fopen(reportFileName_em.c_str(), "w");
 //     fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tname\n");
 //     writeReport(fp, cladeCounts, numOfQuery);
 //     fclose(fp);
@@ -683,49 +659,6 @@ void Reporter::printSpecifiedReads(const vector<size_t> & readIdxs,
     delete kseq;
 }
 
-void Reporter::writeReclassifyResults(const std::vector<Classification> & results)
-{   
-    ofstream emResultFile(reclassifyFileName, std::ios::out | std::ios::trunc);
-    if (!emResultFile.is_open()) {
-        cerr << "Error: Could not open EM results file " << reclassifyFileName << endl;
-        return;
-    }
-
-    emResultFile << "#is_classified\tname\ttaxID\tquery_length\tscore\trank";
-    if (par.printLineage) {
-        emResultFile << "\tlineage";
-    }
-    emResultFile << endl;
-
-    for (size_t i = 0; i < results.size(); ++i) {
-        const Classification &result = results[i];
-        if (result.taxId != 0) {
-            emResultFile << (result.taxId != 0) << "\t" 
-                         << result.name << "\t"
-                         << taxonomy->getOriginalTaxID(result.taxId) << "\t"
-                         << result.length << "\t"
-                         << result.score << "\t"
-                         << taxonomy->getString(taxonomy->taxonNode(result.taxId)->rankIdx);
-            if (par.printLineage) {
-                emResultFile << "\t" << taxonomy->taxLineage2(taxonomy->taxonNode(result.taxId));
-            }
-        } else {
-            emResultFile << (result.taxId != 0) << "\t" 
-                         << result.name << "\t"
-                         << taxonomy->getOriginalTaxID(result.taxId) << "\t"
-                         << result.length << "\t"
-                         << result.score << "\t"
-                         << "-";
-            if (par.printLineage) {
-                emResultFile << "\t-";
-            }        
-        }
-        emResultFile << "\n";
-    }
-
-    emResultFile.close();
-    cout << "EM results written to " << reclassifyFileName << endl;
-}
 
 void Reporter::writeReportFile(
     int numOfQuery,
@@ -765,10 +698,6 @@ void Reporter::writeReportFile(
     
     if (reportType == ReportType::Default) {
         fp = fopen(reportFileName.c_str(), "w");
-    } else if (reportType == ReportType::EM) {
-        fp = fopen(reportFileName_em.c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        fp = fopen(reportFileName_em_reclassify.c_str(), "w");
     }
     
     fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tevenness\tcoverage\tmacro_coverage\tadjusted_evenness\tunified_score\tbreadth_ratio\tavg_score\tname\n");
@@ -786,10 +715,6 @@ void Reporter::writeReportFile(
         } else {
             kronaFile = fopen((outDir + "/" + jobId + "_krona.html").c_str(), "w");
         }
-    } else if (reportType == ReportType::EM) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM_krona.html").c_str(), "w");
-    } else if (reportType == ReportType::EM_RECLASSIFY) {
-        kronaFile = fopen((outDir + "/" + jobId + "_EM+reclassify_krona.html").c_str(), "w");
     }
     if (kronaFile == nullptr) {
         Debug(Debug::ERROR) << "Could not open Krona file for writing: " << kronaFileName << "\n";

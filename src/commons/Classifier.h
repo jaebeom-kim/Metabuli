@@ -77,16 +77,6 @@ protected:
     unordered_map<TaxID, unsigned int> taxCounts;
 
 
-    size_t mappingResListSize = 0;
-
-    // EM algorithm
-    unordered_map<TaxID, unsigned int> emTaxCounts;
-    unordered_map<TaxID, unsigned int> reclassifyTaxCounts;
-    unordered_map<TaxID, double> taxProbs;
-    MappingRes * mappingResList = nullptr;
-    std::vector<Classification> emResults;
-    std::unordered_set<TaxID> topSpeciesSet;
-
     // Coverage
     unordered_map<TaxID, uint64_t> sp2genomeSize;
     unordered_map<TaxID, uint64_t> sp2totalReadLength;
@@ -104,11 +94,6 @@ protected:
         uint64_t totalReadLength,
         uint64_t genomeSize = 65536);
 
-    void countUniqueKmerPerSpecies(vector<uint32_t> & sp2uniqKmerCnt);
-
-    void loadMappings(const string & mappingResFileName);
-
-    void loadOriginalResults(const string & classificationFileName, size_t seqNum);
 
     void preciseModePreset(LocalParameters & par);
 
@@ -224,22 +209,6 @@ public:
     virtual ~Classifier();
 
     unordered_map<TaxID, unsigned int> & getTaxCounts() { return taxCounts; }
-
-    void getTopSpecies(const std::vector<Query> & queries) {
-        for (const auto & query : queries) {
-            if (query.classification != 0) {
-                topSpeciesSet.insert(query.topSpeciesId);
-            }
-        }
-    }
-
-    void em(size_t totalQueryCnt);
-
-    void reclassify(
-        const std::vector<std::pair<size_t, size_t>> & queryRanges,
-        const MappingRes * mappingResList,
-        const vector<double> & sp2lengthFactor,
-        size_t totalQueryCnt);
 
     static void rollUpScore(
         std::unordered_map<TaxID, double> & sp2score_global,

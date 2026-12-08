@@ -9,6 +9,6 @@
 // Auto-select keeps format 0 when the re-encoding would not be smaller.
 // Used by reformat-db and by build-time re-encoding (--diffidx-format).
 // Returns 0 on success (including "kept format 0").
-int reformatKmerList(const std::string & dir, int threads, bool dedup);
+int reformatKmerList(const std::string & dir, int threads);
 
 #endif // METABULI_REFORMATDB_H

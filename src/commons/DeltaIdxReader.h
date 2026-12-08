@@ -192,11 +192,12 @@ private:
     
     // To manage delta indices
     ReadBuffer<uint16_t> deltaIdxBuffer;
-    // diffIdx encoding: 0 = 15-bit fragment varint (default, all existing DBs);
-    // 1 = LEB128 byte varint (set by reformat-db for smaller dense DBs);
-    // 2 = dedup: LEB128 deltas of DISTINCT values only, plus a sibling dupBits
-    // bitmap with one bit per entry (1 = same value as the previous entry).
-    // For formats 1 and 2 the delta stream is byte-granular, so a separate
+    // diffIdx encoding: 0 = 15-bit fragment varint (as freshly written by a
+    // build); 2 = dedup: LEB128 deltas of DISTINCT values only, plus a sibling
+    // dupBits bitmap with one bit per entry (1 = same value as the previous
+    // entry) -- what reformat-db produces and builds re-encode to. Format 1
+    // (plain LEB128 without dedup) was an interim format and is rejected at
+    // load. For format 2 the delta stream is byte-granular, so a separate
     // byte buffer is used and DiffIdxSplit::diffIdxOffset is a byte offset
     // (not a uint16 count); infoIdxOffset stays an entry ordinal, which is
     // also the bit position where the bitmap resumes.
@@ -256,8 +257,8 @@ private:
         if (valueCnt == 0) {
             bufferBaseOrdinal = decodeOrdinal;
         }
-        if (diffIdxFormat == 1) {
-            fillValueBufferLazyLEB();
+        if (diffIdxFormat == 2) {
+            fillValueBufferLazyDedup();
         } else {
             for (; valueCnt < valueBufferSize && decodeOrdinal < totalValueNum; ++valueCnt) {
                 const uint64_t v = getNextMetamer();
@@ -274,61 +275,101 @@ private:
         }
     }
 
-    // Batched-window LEB decode: one 8-byte load yields every delta that ENDS
-    // inside it (avg ~4 deltas at ~2 B/delta), so the serial
-    // load->ctz->pointer-advance chain a per-delta decoder pays per value is
-    // amortized over the whole window; per delta only register shifts remain.
-    // Values are capped by both the buffer and totalValueNum, so stale bytes
-    // past EOF (readable allocation slack) can never emit a value.
-    void fillValueBufferLazyLEB() {
+    // Batched lazy decode for the dedup format. The bitmap is walked one word
+    // (<= 64 entries) at a time: the window's 0-bit count says exactly how many
+    // distinct deltas it needs, those are decoded with the batched 8-byte LEB
+    // window (one load + ctz amortized over ~4 deltas at ~2 B/delta; per delta
+    // only register shifts remain), then the entries are emitted in order,
+    // 1-bits repeating the previous value. Values are capped by the buffer and
+    // totalValueNum, so stale bytes past EOF (readable allocation slack) can
+    // never emit a value.
+    void fillValueBufferLazyDedup() {
         ReadBuffer<uint8_t> & rb = *deltaByteBuffer;
         uint8_t * p = rb.p;
         const uint8_t * end = rb.end;
         size_t cnt = valueCnt;
         uint64_t last = lastValue;
         size_t ord = decodeOrdinal;
+        uint64_t scratch[64];
+
         while (cnt < valueBufferSize && ord < totalValueNum) {
-            if (unlikely(end - p < 10)) { // keep one max-size delta loadable
-                rb.p = p;
-                if (rb.loadBuffer(end - p) == 0) {
-                    fileCompleted = true;
-                    break;
+            if (unlikely(dupLane == 64)) {
+                if (unlikely(dupBitsBuffer->p >= dupBitsBuffer->end)) {
+                    if (dupBitsBuffer->loadBuffer() == 0) {
+                        fileCompleted = true;
+                        break;
+                    }
                 }
-                p = rb.p;
-                end = rb.end;
+                dupWord = *dupBitsBuffer->p++;
+                dupLane = 0;
             }
-            uint64_t x;
-            std::memcpy(&x, p, 8);
-            const uint64_t endFlags = x & 0x8080808080808080ULL;
-            if (unlikely(endFlags == 0)) { // >56-bit delta: per-delta fallback
-                last += decodeDelta7(p);
-                lazyValueBuffer[cnt++] = last;
-                ++ord;
-                continue;
+            const size_t L = std::min<size_t>(
+                {static_cast<size_t>(64 - dupLane), valueBufferSize - cnt, totalValueNum - ord});
+            const uint64_t bits = (dupWord >> dupLane)
+                & (L == 64 ? ~0ULL : ((1ULL << L) - 1));
+            const size_t zeros = L - static_cast<size_t>(__builtin_popcountll(bits));
+
+            // Decode this window's distinct deltas (batched).
+            uint64_t runner = last;
+            size_t d = 0;
+            bool truncated = false;
+            while (d < zeros) {
+                if (unlikely(end - p < 10)) { // keep one max-size delta loadable
+                    rb.p = p;
+                    if (rb.loadBuffer(end - p) == 0) {
+                        truncated = true;
+                        break;
+                    }
+                    p = rb.p;
+                    end = rb.end;
+                }
+                uint64_t x;
+                std::memcpy(&x, p, 8);
+                const uint64_t endFlags = x & 0x8080808080808080ULL;
+                if (unlikely(endFlags == 0)) { // >56-bit delta: per-delta fallback
+                    runner += decodeDelta7(p);
+                    scratch[d++] = runner;
+                    continue;
+                }
+                // Compact the eight 7-bit payloads once per window (big
+                // fragment on top), then slice each delta out with shifts.
+                uint64_t z = __builtin_bswap64(x) & 0x7F7F7F7F7F7F7F7FULL;
+                z = (z & 0x007F007F007F007FULL) | ((z & 0x7F007F007F007F00ULL) >> 1);
+                z = (z & 0x00003FFF00003FFFULL) | ((z & 0x3FFF00003FFF0000ULL) >> 2);
+                z = (z & 0x000000000FFFFFFFULL) | ((z & 0x0FFFFFFF00000000ULL) >> 4);
+                uint64_t flags = endFlags;
+                unsigned prev = 0;
+                do {
+                    const unsigned idx = (unsigned)(__builtin_ctzll(flags) >> 3);
+                    const unsigned nf = idx - prev + 1;
+                    runner += (z >> (7u * (7u - idx))) & ((1ULL << (7u * nf)) - 1);
+                    scratch[d++] = runner;
+                    flags &= flags - 1;
+                    prev = idx + 1;
+                } while (flags != 0 && d < zeros);
+                p += prev; // only consumed deltas; the rest re-decode next fill
             }
-            // Compact the eight 7-bit payloads once per window (big fragment
-            // on top), then slice each delta out with shifts and masks.
-            uint64_t z = __builtin_bswap64(x) & 0x7F7F7F7F7F7F7F7FULL;
-            z = (z & 0x007F007F007F007FULL) | ((z & 0x7F007F007F007F00ULL) >> 1);
-            z = (z & 0x00003FFF00003FFFULL) | ((z & 0x3FFF00003FFF0000ULL) >> 2);
-            z = (z & 0x000000000FFFFFFFULL) | ((z & 0x0FFFFFFF00000000ULL) >> 4);
-            uint64_t flags = endFlags;
-            unsigned prev = 0;
-            do {
-                const unsigned idx = (unsigned)(__builtin_ctzll(flags) >> 3);
-                const unsigned nf = idx - prev + 1;
-                last += (z >> (7u * (7u - idx))) & ((1ULL << (7u * nf)) - 1);
+            if (unlikely(truncated)) { // short file; emit nothing half-done
+                fileCompleted = true;
+                break;
+            }
+
+            // Emit the window's entries in order (1-bit = repeat previous).
+            d = 0;
+            for (size_t i = 0; i < L; ++i) {
+                if (!((bits >> i) & 1)) {
+                    last = scratch[d++];
+                }
                 lazyValueBuffer[cnt++] = last;
-                ++ord;
-                flags &= flags - 1;
-                prev = idx + 1;
-            } while (flags != 0 && cnt < valueBufferSize && ord < totalValueNum);
-            p += prev; // only fragments of consumed deltas; the rest re-decode next fill
+            }
+            dupLane += static_cast<uint8_t>(L);
+            ord += L;
         }
         rb.p = p;
         valueCnt = cnt;
         lastValue = last;
         decodeOrdinal = ord;
+        dedupEntriesRead = ord; // keep the per-value (eager) cursor in sync
     }
 
     // Reads one position in lockstep with the info stream, refilling as needed.
@@ -549,9 +590,6 @@ private:
         if (unlikely(diffIdxFormat == 2)) {
             return getNextMetamerDedup();
         }
-        if (unlikely(diffIdxFormat == 1)) {
-            return getNextMetamerLEB();
-        }
         if (unlikely(deltaIdxBuffer.end - deltaIdxBuffer.p < 5)) {
             size_t readCnt = deltaIdxBuffer.loadBuffer(deltaIdxBuffer.end - deltaIdxBuffer.p);
             if (readCnt == 0) {
@@ -570,19 +608,6 @@ private:
 
         deltaIdxBuffer.p = p;
         lastValue += diffIn64bit;
-        return lastValue;
-    }
-
-    // LEB128 (format 1): 7-bit groups, high group first, 0x80 set on the final
-    // byte (same end-flag polarity as the 15-bit scheme, 7 bits instead of 15).
-    uint64_t getNextMetamerLEB() {
-        if (unlikely(deltaByteBuffer->end - deltaByteBuffer->p < 10)) {
-            size_t readCnt = deltaByteBuffer->loadBuffer(deltaByteBuffer->end - deltaByteBuffer->p);
-            if (readCnt == 0) {
-                return UINT64_MAX;
-            }
-        }
-        lastValue += decodeDelta7(deltaByteBuffer->p);
         return lastValue;
     }
 
@@ -643,14 +668,19 @@ public:
             valueBuffer = new Kmer[valueBufferSize];
         }
         diffIdxFormat = loadDiffidxFormat(deltaIdxFileName);
-        if (diffIdxFormat >= 1) {
+        if (diffIdxFormat == 1) {
+            std::cerr << "Error: " << deltaIdxFileName << " uses diffIdx format 1 "
+                         "(plain LEB128), which is no longer supported.\n"
+                         "       Re-encode the format 0 source with reformat-db (format 2)."
+                      << std::endl;
+            exit(EXIT_FAILURE);
+        }
+        if (diffIdxFormat == 2) {
             // readBufferSize is a uint16 count historically; keep the same byte
             // budget for the byte-granular LEB128 stream.
             deltaByteBuffer = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
                                                                     readBufferSize * 2,
                                                                     prefetch);
-        }
-        if (diffIdxFormat == 2) {
             dupBitsBuffer = std::make_unique<ReadBuffer<uint64_t>>(
                 dupBitsFileName(deltaIdxFileName), readBufferSize / 4, prefetch);
         }
@@ -726,12 +756,17 @@ public:
         }
         hasPos = true;
         diffIdxFormat = loadDiffidxFormat(deltaIdxFileName);
-        if (diffIdxFormat >= 1) {
+        if (diffIdxFormat == 1) {
+            std::cerr << "Error: " << deltaIdxFileName << " uses diffIdx format 1 "
+                         "(plain LEB128), which is no longer supported.\n"
+                         "       Re-encode the format 0 source with reformat-db (format 2)."
+                      << std::endl;
+            exit(EXIT_FAILURE);
+        }
+        if (diffIdxFormat == 2) {
             deltaByteBuffer = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
                                                                     readBufferSize * 2,
                                                                     prefetch);
-        }
-        if (diffIdxFormat == 2) {
             dupBitsBuffer = std::make_unique<ReadBuffer<uint64_t>>(
                 dupBitsFileName(deltaIdxFileName), readBufferSize / 4, prefetch);
         }
@@ -883,8 +918,8 @@ public:
         // Seeking must clear EOF state from any previous scan.
         fileCompleted = false;
         valueBufferCompleted = false;
-        if (diffIdxFormat >= 1) {
-            // Format 1/2 split offsets are byte positions into the LEB128 stream.
+        if (diffIdxFormat == 2) {
+            // Format 2 split offsets are byte positions into the LEB128 stream.
             deltaByteBuffer->loadBufferAt(offset.diffIdxOffset);
         } else {
             deltaIdxBuffer.loadBufferAt(offset.diffIdxOffset);

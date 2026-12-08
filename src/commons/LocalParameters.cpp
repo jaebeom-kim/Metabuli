@@ -287,13 +287,6 @@ LocalParameters::LocalParameters() :
                     typeid(int),
                     (void *) &gapPenalty,
                     "[0-1]"),
-        EM(EM_ID,
-                "--em",
-                "Use Expectation-Maximization for classification",
-                "Use Expectation-Maximization for classification",
-                typeid(bool),
-                (void *) &em,
-                ""),
         NEIGHBOR_KMERS(NEIGHBOR_KMERS_ID,
                 "--neighbor-kmers",
                 "Discard common k-mer's neighbors",
@@ -367,7 +360,7 @@ LocalParameters::LocalParameters() :
         MIN_SCORE_RATIO(MIN_SCORE_RATIO_ID,
                  "--min-score-ratio",
                  "Keep a below-tie candidate only if idScore >= ratio * top idScore (create-candidates)",
-                 "create-candidates: a candidate below the top tie set is stored only while its idScore is at least this fraction of the read's top idScore. The tie set itself is always stored. Prunes implausible low-score candidates that would otherwise anchor noise species in filtering/EM. 0 disables the relative floor.",
+                 "create-candidates: a candidate below the top tie set is stored only while its idScore is at least this fraction of the read's top idScore. The tie set itself is always stored. Prunes implausible low-score candidates that would otherwise anchor noise species in filtering. 0 disables the relative floor.",
                  typeid(float),
                  (void *) &minScoreRatio,
                  "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -870,13 +863,6 @@ LocalParameters::LocalParameters() :
                      typeid(std::string),
                         (void *) &outSubDb,
                         "^.*$"),
-        DEDUP_KMERS(DEDUP_KMERS_ID,
-                   "--dedup",
-                   "Store each distinct k-mer once plus a same-value bitmap (format 2)",
-                   "Identical k-mer values (shared across species) are stored once in diffIdx; a 1-bit-per-entry bitmap marks entries whose value equals the previous entry's. Needs a format 0 source.",
-                     typeid(int),
-                        (void *) &dedupKmers,
-                        "^[0-1]{1}$"),
         LAZY_INFO(LAZY_INFO_ID,
                    "--lazy-info",
                    "Fetch reference tax IDs only for matched k-mers (0: off, 1: on)",
@@ -1059,7 +1045,6 @@ LocalParameters::LocalParameters() :
     // Sub-DB selection
     subDbList = "";
     outSubDb = "";
-    dedupKmers = 0;
 
     // Lazy info reads
     lazyInfo = 1;
@@ -1188,7 +1173,6 @@ LocalParameters::LocalParameters() :
     classify.push_back(&GAP_PENALTY);
     classify.push_back(&SUB_DB_LIST);
     classify.push_back(&LAZY_INFO);
-    // classify.push_back(&EM);
 
     //classify-candidates
     classifyCandidates.push_back(&PARAM_THREADS);
@@ -1397,7 +1381,6 @@ LocalParameters::LocalParameters() :
     reformatDb.push_back(&PARAM_THREADS);
     reformatDb.push_back(&SUB_DB_LIST);
     reformatDb.push_back(&OUT_SUB_DB);
-    reformatDb.push_back(&DEDUP_KMERS);
 
     query2reference.push_back(&TEST_RANK);
 

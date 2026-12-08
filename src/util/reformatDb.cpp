@@ -19,7 +19,7 @@
 using namespace std;
 
 // Re-encode a diffIdx sub-DB from the 15-bit fragment varint (format 0) to
-// LEB128 byte varint (format 1), without rebuilding. The k-mer DELTAS are
+// LEB128 byte varint, without rebuilding. The k-mer DELTAS are
 // transcoded (no running sum / seed needed); info/taxID_list/taxonomyDB are
 // untouched; the split file's diffIdxOffset is recomputed as a byte position in
 // the new stream. Auto-select: if LEB128 would not be smaller (sparse DBs), the
@@ -49,11 +49,11 @@ static void appendLEB(uint64_t delta, vector<uint8_t> & out) {
 // A k-mer boundary in the 15-bit stream: byte position, k-mer ordinal.
 struct Anchor { size_t byteStart; uint64_t ordinal; };
 
-// Dedup-mode (format 2) bitmap output of one chunk. Interior full words are
+// Format 2 bitmap output of one chunk. Interior full words are
 // pwritten directly; words shared with a neighbor chunk (the chunk's bit range
 // does not start/end on a 64-bit boundary) are handed back for an OR-merge.
 struct ChunkBits {
-    int fd = -1; // < 0: bitmap disabled (sizing pass or LEB mode)
+    int fd = -1; // < 0: bitmap disabled (sizing pass)
     bool hasHead = false, hasTail = false;
     uint64_t headIdx = 0, headWord = 0;
     uint64_t tailIdx = 0, tailWord = 0;
@@ -71,7 +71,7 @@ static void processChunk(int fdIn, size_t byteStart, size_t byteEnd,
                          vector<uint64_t> & relOut,
                          uint64_t & lebSizeOut, uint64_t & kmerCntOut,
                          int fdOut, size_t baseOffset,
-                         bool dedup, ChunkBits & bits) {
+                         ChunkBits & bits) {
     const size_t RBUF = 1u << 22;
     vector<uint8_t> rbuf(RBUF);
     vector<uint8_t> wbuf;
@@ -80,7 +80,7 @@ static void processChunk(int fdIn, size_t byteStart, size_t byteEnd,
     size_t ti = 0, wflushed = 0, pos = byteStart;
     uint64_t delta = 0; uint32_t frags = 0;
     // Bitmap state (dedup write pass only).
-    const bool emitBits = dedup && bits.fd >= 0;
+    const bool emitBits = bits.fd >= 0;
     const uint64_t headIdx = ordStart / 64;
     const bool headShared = (ordStart % 64) != 0;
     uint64_t bitWord = 0;
@@ -122,7 +122,7 @@ static void processChunk(int fdIn, size_t byteStart, size_t byteEnd,
             ++frags;
             delta = (delta << 15) | (uint16_t)(w & 0x7FFF);
             if (w & 0x8000) {
-                const bool skipDelta = dedup && delta == 0;
+                const bool skipDelta = delta == 0;
                 if (emitBits) {
                     if (skipDelta) bitWord |= 1ULL << (ordinal % 64);
                     if ((ordinal % 64) == 63) {
@@ -182,13 +182,12 @@ static void copyDirExcept(const string & srcDir, const string & dstDir,
     closedir(dp);
 }
 
-// Re-encode the diffIdx at srcDir into LEB128 (format 1) or, with dedup, into
-// distinct-value LEB128 plus a same-value bitmap (format 2) at dstDir,
-// recomputing split byte offsets. srcDir == dstDir converts in place (temp +
-// rename). threads > 1 transcodes anchor-aligned byte ranges in parallel.
+// Re-encode the diffIdx at srcDir into distinct-value LEB128 plus a
+// same-value bitmap (format 2) at dstDir, recomputing split byte offsets.
+// srcDir == dstDir converts in place (temp + rename). threads > 1 transcodes
+// anchor-aligned byte ranges in parallel.
 // Returns 0 on success (including "kept format 0"), 1 on error.
-static int reformatOne(const string & srcDir, const string & dstDir, int threads,
-                       bool dedup) {
+static int reformatOne(const string & srcDir, const string & dstDir, int threads) {
     const bool inPlace = (srcDir == dstDir);
     const string srcDiffIdx = srcDir + "/diffIdx";
     const string srcSplit   = srcDir + "/split";
@@ -198,12 +197,8 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
     }
     const uint8_t srcFmt = DeltaIdxReader::loadDiffidxFormat(srcDiffIdx);
     if (srcFmt != 0) {
-        if (dedup) {
-            cout << "  " << srcDir << " is format " << (int)srcFmt
-                 << "; --dedup needs the format 0 (15-bit) source. Skipping." << endl;
-        } else {
-            cout << "  " << srcDir << " already format " << (int)srcFmt << "; skipping" << endl;
-        }
+        cout << "  " << srcDir << " is format " << (int)srcFmt
+             << "; re-encoding needs the format 0 (15-bit) source. Skipping." << endl;
         return 0;
     }
 
@@ -276,23 +271,17 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
     for (size_t c = 0; c < nChunk; ++c) {
         ChunkBits noBits;
         processChunk(fdIn, chByteStart[c], chByteEnd[c], chOrdStart[c],
-                     chOrds[c], chRel[c], chLeb[c], chKmer[c], -1, 0, dedup, noBits);
+                     chOrds[c], chRel[c], chLeb[c], chKmer[c], -1, 0, noBits);
     }
     uint64_t lebBytes = 0, kmerCnt = 0;
     for (size_t c = 0; c < nChunk; ++c) { lebBytes += chLeb[c]; kmerCnt += chKmer[c]; }
-    const uint64_t bitWords = dedup ? (kmerCnt + 63) / 64 : 0;
+    const uint64_t bitWords = (kmerCnt + 63) / 64;
     const uint64_t newBytes = lebBytes + bitWords * 8;
 
-    if (dedup) {
-        cout << "  " << srcDir << ": " << kmerCnt << " k-mers, 15-bit "
-             << (fileSize/1e9) << " GB -> dedup LEB128 " << (lebBytes/1e9)
-             << " GB + bitmap " << (bitWords*8/1e9) << " GB ("
-             << (100.0*newBytes/fileSize) << "%)" << endl;
-    } else {
-        cout << "  " << srcDir << ": " << kmerCnt << " k-mers, 15-bit "
-             << (fileSize/1e9) << " GB -> LEB128 " << (lebBytes/1e9) << " GB ("
-             << (100.0*lebBytes/fileSize) << "%)" << endl;
-    }
+    cout << "  " << srcDir << ": " << kmerCnt << " k-mers, 15-bit "
+         << (fileSize/1e9) << " GB -> dedup LEB128 " << (lebBytes/1e9)
+         << " GB + bitmap " << (bitWords*8/1e9) << " GB ("
+         << (100.0*newBytes/fileSize) << "%)" << endl;
 
     if (!inPlace && !FileUtil::directoryExists(dstDir.c_str())) {
         FileUtil::makeDir(dstDir.c_str());
@@ -334,12 +323,9 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
     int fdOut = open(newDiffIdx.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fdOut < 0) { close(fdIn); cout << "    cannot open output" << endl; return 1; }
     if (ftruncate(fdOut, (off_t)lebBytes) != 0) { /* best effort */ }
-    int fdBits = -1;
-    if (dedup) {
-        fdBits = open(newBits.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
-        if (fdBits < 0) { close(fdIn); close(fdOut); cout << "    cannot open dupBits" << endl; return 1; }
-        if (ftruncate(fdBits, (off_t)(bitWords * 8)) != 0) { /* best effort */ }
-    }
+    int fdBits = open(newBits.c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fdBits < 0) { close(fdIn); close(fdOut); cout << "    cannot open dupBits" << endl; return 1; }
+    if (ftruncate(fdBits, (off_t)(bitWords * 8)) != 0) { /* best effort */ }
     vector<ChunkBits> chBits(nChunk);
 #pragma omp parallel for schedule(dynamic) num_threads((int)T)
     for (size_t c = 0; c < nChunk; ++c) {
@@ -347,9 +333,9 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
         vector<uint64_t> dummy(chOrds[c].size(), 0);
         chBits[c].fd = fdBits;
         processChunk(fdIn, chByteStart[c], chByteEnd[c], chOrdStart[c],
-                     chOrds[c], dummy, leb, km, fdOut, chBase[c], dedup, chBits[c]);
+                     chOrds[c], dummy, leb, km, fdOut, chBase[c], chBits[c]);
     }
-    if (dedup) {
+    {
         // OR-merge bitmap words shared between neighboring chunks, then write.
         vector<pair<uint64_t, uint64_t>> shared; // (wordIdx, bits)
         for (const ChunkBits & b : chBits) {
@@ -376,7 +362,7 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
         if (rename(newDiffIdx.c_str(), srcDiffIdx.c_str()) != 0) {
             cout << "    rename failed" << endl; return 1;
         }
-        if (dedup && rename(newBits.c_str(), dstBits.c_str()) != 0) {
+        if (rename(newBits.c_str(), dstBits.c_str()) != 0) {
             cout << "    dupBits rename failed" << endl; return 1;
         }
     } else {
@@ -387,20 +373,15 @@ static int reformatOne(const string & srcDir, const string & dstDir, int threads
         fwrite(splits.data(), sizeof(DiffIdxSplit), splits.size(), sf);
         fclose(sf);
     }
-    appendDbParameter(dstDir, "Diffidx_format", dedup ? "2" : "1");
-    if (dedup) {
-        cout << "    reformatted to dedup format 2 (" << (lebBytes/1e9)
-             << " GB deltas + " << (bitWords*8/1e9) << " GB bitmap)"
-             << (inPlace ? "" : " at " + dstDir) << "." << endl;
-    } else {
-        cout << "    reformatted to LEB128 (" << (lebBytes/1e9) << " GB)"
-             << (inPlace ? "" : " at " + dstDir) << "." << endl;
-    }
+    appendDbParameter(dstDir, "Diffidx_format", "2");
+    cout << "    reformatted to dedup format 2 (" << (lebBytes/1e9)
+         << " GB deltas + " << (bitWords*8/1e9) << " GB bitmap)"
+         << (inPlace ? "" : " at " + dstDir) << "." << endl;
     return 0;
 }
 
-int reformatKmerList(const std::string & dir, int threads, bool dedup) {
-    return reformatOne(dir, dir, threads, dedup);
+int reformatKmerList(const std::string & dir, int threads) {
+    return reformatOne(dir, dir, threads);
 }
 
 int reformatDb(int argc, const char **argv, const Command &command) {
@@ -442,7 +423,7 @@ int reformatDb(int argc, const char **argv, const Command &command) {
             return 1;
         }
         cout << "Reformatting " << srcDir << " -> new sub-DB \"" << outName << "\"" << endl;
-        int rc = reformatOne(srcDir, dstDir, threads, par.dedupKmers != 0);
+        int rc = reformatOne(srcDir, dstDir, threads);
         if (rc == 0) {
             cout << "Test with:  classify ... " << dbDir << " --sub-dbs " << outName
                  << "   (baseline: --sub-dbs " << srcs[0].name << ")" << endl;
@@ -454,7 +435,7 @@ int reformatDb(int argc, const char **argv, const Command &command) {
     vector<SubDbEntry> subs = resolveSubDbs(dbDir, subName);
     int rc = 0;
     for (const SubDbEntry & e : subs) {
-        if (reformatOne(e.dir, e.dir, threads, par.dedupKmers != 0) != 0) rc = 1;
+        if (reformatOne(e.dir, e.dir, threads) != 0) rc = 1;
     }
     return rc;
 }

@@ -369,14 +369,10 @@ void Taxonomer<MatchType>::chooseBestTaxonFromCandidates(
         return;
     }
 
-    if (!par.em) {
-        query.classification = lowerRankClassification(
-            taxCnt,
-            selectedCandidate.speciesId,
-            static_cast<int>(candidateEntry.queryLength));
-    } else {
-        query.classification = selectedCandidate.speciesId;
-    }
+    query.classification = lowerRankClassification(
+        taxCnt,
+        selectedCandidate.speciesId,
+        static_cast<int>(candidateEntry.queryLength));
 }
 
 template <typename MatchType>
@@ -509,15 +505,11 @@ void Taxonomer<MatchType>::chooseBestTaxon(
     queryList[currentQuery].eValue = std::exp(speciesScore.score.logE);
     queryList[currentQuery].hammingDist = speciesScore.hammingDist;
 
-    if (!par.em) {
-        queryList[currentQuery].classification
-            = lowerRankClassification(
-                taxCnt,
-                speciesScore.taxId,
-                queryList[currentQuery].queryLength + queryList[currentQuery].queryLength2);
-    } else {
-        queryList[currentQuery].classification = speciesScore.taxId;
-    }
+    queryList[currentQuery].classification
+        = lowerRankClassification(
+            taxCnt,
+            speciesScore.taxId,
+            queryList[currentQuery].queryLength + queryList[currentQuery].queryLength2);
 }
 
 template <typename MatchType>
@@ -853,16 +845,6 @@ TaxonScore Taxonomer<MatchType>::getBestSpeciesMatches(
     // (Top-N candidate list construction lives in buildSpeciesCandidates, called
     // by collectSpeciesCandidates, so this function stays scoring-only.)
 
-    // if (par.em && !sp2score.empty()) {
-    //     sort(sp2score.begin(), sp2score.end(),
-    //          [](const pair<TaxID, float> &a, const pair<TaxID, float> &b) {
-    //              return a.second > b.second;
-    //          });
-    //     query.topSpeciesId = sp2score[0].taxId;
-    //     for (size_t i = 0; i < 10 && i < sp2score.size(); i++) {
-    //         query.species2Score.emplace_back(sp2score[i].taxId, sp2score[i].score * sp2score[i].score);
-    //     }
-    // }
 
     maxSpecies.clear();
     tiedIndices.clear();

@@ -214,7 +214,7 @@ int addSubDb(int argc, const char **argv, const Command &command){
     // Re-encode the k-mer index to dedup LEB128 (format 2) in place;
     // auto-keeps format 0 when the re-encoding would not be smaller.
     cout << "Re-encoding k-mer index ..." << endl;
-    if (reformatKmerList(subDir, par.threads, true) != 0) {
+    if (reformatKmerList(subDir, par.threads) != 0) {
         cerr << "Error: re-encoding the k-mer index failed." << endl;
         return 1;
     }

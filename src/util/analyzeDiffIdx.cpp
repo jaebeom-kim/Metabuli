@@ -192,9 +192,9 @@ int analyzeDiffIdx(int argc, const char **argv, const Command &command) {
     uint64_t maxBytes = (par.filenames.size() >= 2)
                             ? strtoull(par.filenames[1].c_str(), nullptr, 10) : 0;
 
-    if (DeltaIdxReader::loadDiffidxFormat(diffIdxFileName) == 1) {
-        fprintf(stderr, "Error: this diffIdx is LEB128 (Diffidx_format 1); "
-                        "analyze-diffidx reads the 15-bit varint format only.\n");
+    if (DeltaIdxReader::loadDiffidxFormat(diffIdxFileName) != 0) {
+        fprintf(stderr, "Error: analyze-diffidx reads the 15-bit varint "
+                        "(Diffidx_format 0) stream only.\n");
         return 1;
     }
     const uint64_t fileSize = FileUtil::getFileSize(diffIdxFileName);

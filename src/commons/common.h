@@ -58,15 +58,6 @@ CovMetric computeCoverageMetric(
     uint64_t genomeSize);
 
 
-struct MappingRes {
-    MappingRes(uint32_t queryId, TaxID speicesId, float score) 
-        : queryId(queryId), speciesId(speicesId), score(score) {}
-    MappingRes() : queryId(0), speciesId(0), score(0.0f) {}
-    uint32_t queryId;
-    TaxID speciesId;
-    float score; 
-};
-
 struct SpeciesCandidate {
     TaxID speciesId = 0;
     float idScore = 0.0f;
@@ -200,18 +191,6 @@ struct SequenceBlock {
     int strand; // 1: forward, -1: reverse
 };
 
-struct Classification {
-    Classification() : taxId(0), length(0), score(0.0) {}
-    Classification(const std::string & name, TaxID taxId, int length, double score)
-        : name(std::move(name)), taxId(taxId), length(length), score(score) {}
-    Classification(const std::string & name, int length) 
-        : name(std::move(name)), taxId(0), length(length), score(0.0) {}
-    std::string name;
-    TaxID taxId;
-    int length;
-    double score;
-};
-
 
 
 
@@ -229,7 +208,6 @@ struct Query {
 
     std::string name;
     std::map<TaxID,int> taxCnt; // 8 byte per element
-    std::vector<std::pair<TaxID, float>> species2Score;
     std::vector<SpeciesCandidate> speciesCandidates;
 
     Query()
