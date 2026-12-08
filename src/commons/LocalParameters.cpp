@@ -408,8 +408,8 @@ LocalParameters::LocalParameters() :
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_ADJ_EVENNESS(MIN_ADJ_EVENNESS_ID,
                 "--min-adj-evenness",
-                "Min. adjusted evenness of genome coverage",
-                "Min. adjusted evenness of genome coverage",
+                "Min. adjusted evenness of genome coverage (filter-candidates)",
+                "filter-candidates: remove a species whose credited reads' (top hit + within-margin ties per read) genome coverage has adjusted evenness below this; needs k-mer positions and genome sizes. 0 disables.",
                 typeid(float),
                 (void *) &minAdjEvenness,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -456,9 +456,9 @@ LocalParameters::LocalParameters() :
                 (void *) &minUniqueBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
-                "--max-tie-credit",
-                "Reads tied across more than this many species credit nothing (filter/inspect-candidates)",
-                "filter-candidates / inspect-candidates: a read whose top tie set spans more than this many species carries no species-level information (conserved-region read), so it is excluded from per-species crediting (reads, avgScore, breadth, unified) that it would otherwise inflate. It still counts in the uniqueness-ratio denominator, where being tied is the signal. Classification and the candidate DB contents are unaffected. 0 disables.",
+                "--max-tie-set",
+                "Max. num. of tied top hits; reads above this are ignored.",
+                "Max. num. of tied top hits; reads above this are ignored.",
                 typeid(int),
                 (void *) &maxTieCredit,
                 "^[0-9]+$"),
@@ -1247,24 +1247,30 @@ LocalParameters::LocalParameters() :
     // filter-candidates (prune a species-candidate DB)
     filterCandidates.push_back(&PARAM_THREADS);
     filterCandidates.push_back(&MAX_E_VALUE);
+    
+    filterCandidates.push_back(&MIN_SCORE);
+    filterCandidates.push_back(&MIN_COUNT);
     filterCandidates.push_back(&MIN_AVG_SCORE);
     filterCandidates.push_back(&MIN_ADJ_EVENNESS);
-    filterCandidates.push_back(&MIN_COUNT);
-    filterCandidates.push_back(&MIN_UNIQUE_RATIO);
-    filterCandidates.push_back(&UNIQ_GATE_MIN_READS);
+    filterCandidates.push_back(&MIN_BREADTH_RATIO);
+
+    
     filterCandidates.push_back(&MIN_UNIQUE_TOP);
     filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
+    filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);    
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
+    filterCandidates.push_back(&MIN_UNIQUE_RATIO);
+    
+
+    filterCandidates.push_back(&UNIQ_GATE_MIN_READS);
     filterCandidates.push_back(&MAX_TIE_CREDIT);
-    filterCandidates.push_back(&MIN_LOCI_FRAC);
-    filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);
-    filterCandidates.push_back(&MIN_BREADTH_RATIO);
+    filterCandidates.push_back(&MIN_LOCI_FRAC);    
     filterCandidates.push_back(&DROP_EMPTIED);
     filterCandidates.push_back(&TIE_RATIO);
     // shared with classify-candidates: keep --tie-ratio/--min-score consistent
     // across the two steps so a species that survives filtering resolves the same
     // way at classification time.
-    filterCandidates.push_back(&MIN_SCORE);
+    
 
     // view-candidates (dump a species-candidate DB to human-readable TSV)
     viewCandidates.push_back(&PARAM_THREADS);
