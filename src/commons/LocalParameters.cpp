@@ -408,7 +408,7 @@ LocalParameters::LocalParameters() :
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_ADJ_EVENNESS(MIN_ADJ_EVENNESS_ID,
                 "--min-adj-evenness",
-                "Min. adjusted evenness of genome coverage (filter-candidates)",
+                "Min. adjusted evenness of genome coverage",
                 "filter-candidates: remove a species whose credited reads' (top hit + within-margin ties per read) genome coverage has adjusted evenness below this; needs k-mer positions and genome sizes. 0 disables.",
                 typeid(float),
                 (void *) &minAdjEvenness,
