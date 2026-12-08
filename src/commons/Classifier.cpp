@@ -163,7 +163,7 @@ inline void printQueryProgress(MetabuliKSeqWrapper * kseq1, MetabuliKSeqWrapper 
 }
 }
 
-Classifier::Classifier(LocalParameters & par) : par(par) {
+Classifier::Classifier(LocalParameters & par, bool candidateMode) : par(par) {
     dbDir = par.filenames[1 + par.pairedFileInput()];
     matchPerKmer = par.matchPerKmer;
     subDbs = resolveSubDbs(dbDir, par.subDbList);
@@ -177,11 +177,13 @@ Classifier::Classifier(LocalParameters & par) : par(par) {
     }
     kmerFormat = par.kmerFormat;
     if (subDbs.size() > 1) {
-        cout << "Searching " << subDbs.size() << " sub-DBs:";
-        for (const SubDbEntry & sub : subDbs) {
-            cout << " " << sub.name;
+        if (!candidateMode) {
+            cout << "Searching " << subDbs.size() << " sub-DBs:";
+            for (const SubDbEntry & sub : subDbs) {
+                cout << " " << sub.name;
+            }
+            cout << endl;
         }
-        cout << endl;
         par.dbTotalLength = totalDbSize(subDbs);
     } else if (subDbs[0].dir != dbDir) {
         // Single sub-DB selected out of a kmer-lists layout: its own length,
@@ -191,14 +193,25 @@ Classifier::Classifier(LocalParameters & par) : par(par) {
         par.dbTotalLength = readDbSize(subDbs[0].dir);
     }
 
-    cout << "Database name : " << par.dbName << endl;
-    cout << "Creation date : " << par.dbDate << endl;
+    if (!candidateMode) {
+        cout << "Database name : " << par.dbName << endl;
+        cout << "Creation date : " << par.dbDate << endl;
+    }
 
     taxonomy = loadTaxonomy(dbDir, par.taxonomyPath);
     validateSubDbs(dbDir, subDbs, taxonomy->getMaxTaxID());
 
     if (par.precisionMode != 0) {
         preciseModePreset(par);
+    }
+
+    // Candidate mode classifies from a candidate DB: no k-mer search happens,
+    // so the pattern/code announcements below are noise. The pattern itself is
+    // still constructed (Taxonomer reads its dimensions), just quietly.
+    std::ostringstream patternLogSink;
+    std::streambuf * stdoutBuf = nullptr;
+    if (candidateMode) {
+        stdoutBuf = std::cout.rdbuf(patternLogSink.rdbuf());
     }
 
     if (kmerFormat == 1) {
@@ -231,6 +244,10 @@ Classifier::Classifier(LocalParameters & par) : par(par) {
         }
     }
 
+    if (candidateMode) {
+        std::cout.rdbuf(stdoutBuf);
+    }
+
     if (par.storeKmerPos) {
         C_LOG2_C.resize(256);
         for (int i = 1; i < 256; ++i) {
@@ -238,13 +255,15 @@ Classifier::Classifier(LocalParameters & par) : par(par) {
         }
     }
 
-    kmerExtractor = new KmerExtractor(par, metamerPattern);
-    queryIndexer = new QueryIndexer(par);
-    std::vector<std::string> subDbDirs;
-    for (const SubDbEntry & sub : subDbs) {
-        subDbDirs.push_back(sub.dir);
+    if (!candidateMode) {
+        kmerExtractor = new KmerExtractor(par, metamerPattern);
+        queryIndexer = new QueryIndexer(par);
+        std::vector<std::string> subDbDirs;
+        for (const SubDbEntry & sub : subDbs) {
+            subDbDirs.push_back(sub.dir);
+        }
+        kmerMatcher = new KmerMatcher(par, taxonomy, metamerPattern, subDbDirs);
     }
-    kmerMatcher = new KmerMatcher(par, taxonomy, metamerPattern, subDbDirs);
     reporter = new Reporter(par, taxonomy);
 }
 

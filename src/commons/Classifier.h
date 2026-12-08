@@ -215,7 +215,11 @@ public:
         std::vector<Query> &queryList,
         LocalParameters &par);
 
-    explicit Classifier(LocalParameters & par);
+    // candidateMode (classify-candidates): the input is a candidate DB, not
+    // reads, so the k-mer search machinery (extractor/indexer/matcher) is
+    // neither built nor announced; only taxonomy, the metamer pattern (quiet;
+    // Taxonomer needs its dimensions), and the reporter are set up.
+    explicit Classifier(LocalParameters & par, bool candidateMode = false);
 
     virtual ~Classifier();
 

@@ -84,6 +84,6 @@ int classifyCandidates(int argc, const char **argv, const Command& command) {
     omp_set_num_threads(par.threads);
 #endif
 
-    Classifier classifier(par);
+    Classifier classifier(par, true /* candidateMode: no k-mer search machinery */);
     return classifier.classifyCandidates(candidateDb) ? 0 : 1;
 }
