@@ -215,23 +215,14 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         }
         tieSetHist[tieCnt] += 1;
         if (tieCnt > maxTieSet) maxTieSet = tieCnt;
-        // --max-tie-credit: a read tied across more than K species carries no
-        // species-level information; it credits no reads/avgScore/breadth/
-        // unified. It still counts in the uniqueness denominator (tieAwareReads),
-        // matching filter-candidates: being tied IS the non-uniqueness signal.
-        if (maxTieCredit > 0 && tieCnt > static_cast<size_t>(maxTieCredit)) {
-            ++tieExcludedReads;
-            for (size_t ci = 0; ci < tieCnt; ++ci) {
-                stats[entry.candidates[ci].speciesId].tieAwareReads += 1;
-            }
-            continue;
-        }
-        for (size_t ci = 0; ci < tieCnt; ++ci) {
-            const SpeciesCandidate &cand = entry.candidates[ci];
+        // Per-candidate DISTRIBUTION stats: full position bins (unified score /
+        // adjusted evenness) and one-locus breadth windows (macroCov, trimmed,
+        // strong). Shared by capped and uncapped reads below, because
+        // filter-candidates' distribution gates (breadth, evenness) include
+        // tie-capped reads -- shape evidence cannot be inflated, only filled
+        // in -- so inspect's matching columns must measure the same thing.
+        const auto addDistribution = [&](const SpeciesCandidate &cand) {
             SpeciesMetrics &st = stats[cand.speciesId];
-            st.reads += 1;
-            st.tieAwareReads += 1;
-            st.scoreSum += cand.idScore;
             if ((doUnifiedScore || doAdjEvenness) && !cand.kmerPositions.empty()) {
                 // Full position histogram (saturating counts), as the classify
                 // path aggregates per-species coverage bins.
@@ -273,6 +264,26 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     }
                 }
             }
+        };
+
+        // Tie-capped read: credits no reads/avgScore (anti-inflation), but
+        // still counts in the uniqueness denominator (tieAwareReads) and in
+        // the distribution stats, matching filter-candidates.
+        if (maxTieCredit > 0 && tieCnt > static_cast<size_t>(maxTieCredit)) {
+            ++tieExcludedReads;
+            for (size_t ci = 0; ci < tieCnt; ++ci) {
+                stats[entry.candidates[ci].speciesId].tieAwareReads += 1;
+                addDistribution(entry.candidates[ci]);
+            }
+            continue;
+        }
+        for (size_t ci = 0; ci < tieCnt; ++ci) {
+            const SpeciesCandidate &cand = entry.candidates[ci];
+            SpeciesMetrics &st = stats[cand.speciesId];
+            st.reads += 1;
+            st.tieAwareReads += 1;
+            st.scoreSum += cand.idScore;
+            addDistribution(cand);
         }
         if (tieCnt == 1) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
