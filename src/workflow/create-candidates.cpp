@@ -6,6 +6,7 @@
 #include "LocalUtil.h"
 #include "fastq.h"
 #include "validateDatabase.h"
+#include <climits>
 
 // Defined in fastq_info.cpp (compiled as part of classify.cpp). Declared here
 // to avoid including the .cpp twice, which would produce duplicate symbols.
@@ -18,8 +19,8 @@ int createCandidates(int argc, const char **argv, const Command &command) {
     setClassifyDefaults(par);
     par.candidateOnly = true;
     par.storeKmerPos = 0;
-    par.topSpecies = 5; // default candidates stored per read below the top tie set (ties are always stored); overridable
-    par.minScoreRatio = 0.6f; // below-tie candidates need idScore >= 60% of the top; --min-score-ratio 0 disables
+    par.topSpecies = 5; // default tie groups stored per read; 0 = every group passing --min-score-ratio
+    par.minScoreRatio = 0.6f; // non-top groups need anchor idScore >= 60% of the top; --min-score-ratio 0 disables
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
@@ -33,9 +34,11 @@ int createCandidates(int argc, const char **argv, const Command &command) {
         par.seqMode = 1;
     }
 
-    if (par.topSpecies <= 0) {
-        std::cout << "Warning: --top-species must be >= 1 for create-candidates. Using 5." << std::endl;
-        par.topSpecies = 5;
+    // --top-species 0: no group-count limit; every tie group passing
+    // --min-score-ratio is stored (classify keeps 0 as its off-switch, so the
+    // unlimited case is mapped to INT_MAX here instead of changing the sentinel).
+    if (par.topSpecies == 0) {
+        par.topSpecies = INT_MAX;
     }
 
     // Positional layout:

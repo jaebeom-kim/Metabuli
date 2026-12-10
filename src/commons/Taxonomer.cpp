@@ -546,23 +546,31 @@ void Taxonomer<MatchType>::buildSpeciesCandidates(
                   return sp2score[lhs].taxId < sp2score[rhs].taxId;
               });
 
-    const MatchScore &topScore = sp2score[candidateIndices[0]].score;
-    const MatchScore tieThreshold = topScore * tieMarginFactor(topScore.idScore, par.tieRatio);
-    size_t tieCnt = 1; // candidates are sorted best-first, so ties form a prefix
-    while (tieCnt < candidateIndices.size()
-           && sp2score[candidateIndices[tieCnt]].score.isLargerThan(tieThreshold, par.scoreMode)) {
-        ++tieCnt;
-    }
-    size_t candidateLimit = std::min(candidateIndices.size(), tieCnt + static_cast<size_t>(par.topSpecies));
-    // Relative score floor (--min-score-ratio): a below-tie candidate is stored
-    // only while its idScore is at least this fraction of the top idScore. The
-    // tie prefix is always kept; best-first order makes the floor a cut point.
-    if (par.minScoreRatio > 0.0f) {
-        const float scoreFloor = topScore.idScore * par.minScoreRatio;
-        while (candidateLimit > tieCnt
-               && sp2score[candidateIndices[candidateLimit - 1]].score.idScore < scoreFloor) {
-            --candidateLimit;
+    // Store whole tie groups, best-first. Group 1 is anchored at the top score
+    // and spans every score within the anchor's tie margin; each next group is
+    // anchored at the first score outside the previous group's margin, with its
+    // own margin. --top-species counts GROUPS, and a group is included or
+    // excluded as a whole (no splitting equal-scored runs at the boundary).
+    // --min-score-ratio excludes a non-top group whose anchor idScore falls
+    // below the fraction of the top idScore.
+    const float scoreFloor = par.minScoreRatio > 0.0f
+        ? sp2score[candidateIndices[0]].score.idScore * par.minScoreRatio
+        : 0.0f;
+    size_t candidateLimit = 0;
+    size_t groupStart = 0;
+    for (int group = 0; group < par.topSpecies && groupStart < candidateIndices.size(); ++group) {
+        const MatchScore &anchor = sp2score[candidateIndices[groupStart]].score;
+        if (groupStart > 0 && par.minScoreRatio > 0.0f && anchor.idScore < scoreFloor) {
+            break;
         }
+        const MatchScore groupThreshold = anchor * tieMarginFactor(anchor.idScore, par.tieRatio);
+        size_t groupEnd = groupStart + 1;
+        while (groupEnd < candidateIndices.size()
+               && sp2score[candidateIndices[groupEnd]].score.isLargerThan(groupThreshold, par.scoreMode)) {
+            ++groupEnd;
+        }
+        candidateLimit = groupEnd;
+        groupStart = groupEnd;
     }
     query.speciesCandidates.reserve(candidateLimit);
     for (size_t candidateIdx = 0; candidateIdx < candidateLimit; ++candidateIdx) {
