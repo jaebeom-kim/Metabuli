@@ -61,7 +61,7 @@ TaxonomyWrapper::TaxonomyWrapper(TaxonNode* taxonNodes,
                                  int *internal2orgTaxId, 
                                  bool useInternalTaxID)
         : NcbiTaxonomy(taxonNodes, maxNodes, maxTaxID, D, E, L, H, M, block), internal2orgTaxId(internal2orgTaxId), useInternalTaxID(useInternalTaxID) {
-    setEukaryoteTaxID();
+    setCladeRootTaxIDs();
 }
 
 TaxonomyWrapper::TaxonomyWrapper(const std::string &namesFile, const std::string &nodesFile, const std::string &mergedFile, bool useInternalTaxID) 
@@ -108,7 +108,7 @@ TaxonomyWrapper::TaxonomyWrapper(const std::string &namesFile, const std::string
     // for (size_t i = 0; i < maxNodes; ++i) {
     //     taxonNodes[i].print();
     // }
-    setEukaryoteTaxID();
+    setCladeRootTaxIDs();
     initTaxonomy();
 }
 

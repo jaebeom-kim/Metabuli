@@ -11,6 +11,24 @@
 
 using namespace std;
 
+// 15-bit fragment varint decoder for the 96-bit Metamer stream (format 0).
+// Local copy: KmerMatcher dropped its legacy streaming helpers.
+static Metamer getNextTargetKmer(const Metamer & lookingTarget,
+                                 const uint16_t *diffIdxBuffer,
+                                 size_t &diffBufferIdx, size_t &totalPos) {
+    bitset<96> diffIn96bit;
+    uint16_t fragment = diffIdxBuffer[diffBufferIdx++];
+    totalPos++;
+    while (!(fragment & 0x8000)) {
+        diffIn96bit |= fragment;
+        diffIn96bit <<= 15u;
+        fragment = diffIdxBuffer[diffBufferIdx++];
+        totalPos++;
+    }
+    diffIn96bit |= (fragment & 0x7FFF);
+    return lookingTarget.add(diffIn96bit);
+}
+
 int printDeltaIdx(int argc, const char **argv, const Command &command){
     LocalParameters &par = LocalParameters::getLocalInstance();
     par.parseParameters(argc, argv, command, false, Parameters::PARSE_ALLOW_EMPTY, 0);
@@ -48,10 +66,10 @@ int printDeltaIdx(int argc, const char **argv, const Command &command){
 
         // BufferSize < diffIdxBufferIdx + 7
         while (loadedItems >= deltaIdxBufferIdx + 7) {
-            curMetamer = KmerMatcher::getNextTargetKmer(curMetamer,
-                                                        deltaIdxBuffer,
-                                                        deltaIdxBufferIdx,
-                                                        deltaIdxPos);
+            curMetamer = getNextTargetKmer(curMetamer,
+                                           deltaIdxBuffer,
+                                           deltaIdxBufferIdx,
+                                           deltaIdxPos);
             // if (idx >= par.kmerBegin && idx < par.kmerEnd) {
             //     seqIterator->printKmerInDNAsequence(curMetamer.metamer); 
             //     cout << "\t";

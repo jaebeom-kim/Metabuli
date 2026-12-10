@@ -55,21 +55,11 @@ static void printCpuProf(double wallSec, int threads,
               << " s  (of " << total << " thread-s)" << std::endl;
 }
 
-constexpr uint16_t KmerMatcher::HAMMING_LUT0[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT1[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT2[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT3[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT4[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT5[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT6[64];
-constexpr uint16_t KmerMatcher::HAMMING_LUT7[64];
-
-
 KmerMatcher::KmerMatcher(
     const LocalParameters & par,
     TaxonomyWrapper * taxonomy,
     const MetamerPattern *metamerPattern,
-    const std::vector<std::string> & taxIdListDirs)
+    const std::vector<std::string> & subDbDirs)
     : par(par), taxonomy(taxonomy), metamerPattern(metamerPattern)
 {
     // Parameters
@@ -81,33 +71,23 @@ KmerMatcher::KmerMatcher(
     totalMatchCnt = 0;
     kmerLen = metamerPattern->kmerLen;
     kmerFormat = 2;
-    if (!taxIdListDirs.empty() && par.contamList == "") {
-        loadTaxIdLists(taxIdListDirs);
+    if (!subDbDirs.empty()) {
+        loadTaxIdLists(subDbDirs);
     } else {
-        loadTaxIdList(par);
+        loadTaxIdList();
     }
 }
 
+// Legacy of uniref search
 KmerMatcher::KmerMatcher(
     const LocalParameters &par,
-    int kmerFormat) : par(par),
-                      kmerFormat(kmerFormat)
+    int kmerFormat) : par(par), kmerFormat(kmerFormat)
 {
-    // if (par.reducedAA) {
-    //     geneticCode = new ReducedGeneticCode();
-    // } else {
-    geneticCode = new RegularGeneticCode();
-    // }
     dbDir = par.filenames[1];
-    // targetDiffIdxFileName = dbDir + "/diffIdx";
-    // targetInfoFileName = dbDir + "/info";
-    // diffIdxSplitFileName = dbDir + "/split";
     totalMatchCnt = 0;
 }
 
-KmerMatcher::~KmerMatcher() {
-    delete geneticCode;
-}
+KmerMatcher::~KmerMatcher() = default;
 
 void KmerMatcher::addTaxIdList(const std::string & fileName) {
     std::ifstream in{fileName};
@@ -120,39 +100,25 @@ void KmerMatcher::addTaxIdList(const std::string & fileName) {
         if (line.empty()) continue;
         TaxID taxId = static_cast<TaxID>(std::stoul(line));
         TaxID speciesTaxID = taxonomy->getTaxIdAtRank(taxId, "species");
-        TaxID genusTaxID = taxonomy->getTaxIdAtRank(taxId, "genus");
+        // TaxID genusTaxID = taxonomy->getTaxIdAtRank(taxId, "genus");
         const TaxonNode* taxon = taxonomy->taxonNode(taxId);
         if (taxId != taxon->taxId) {
             taxId2speciesId[taxId] = speciesTaxID;
-            taxId2genusId[taxId] = genusTaxID;
+            // taxId2genusId[taxId] = genusTaxID;
         }
         while (taxon->taxId != speciesTaxID) {
             taxId2speciesId[taxon->taxId] = speciesTaxID;
-            taxId2genusId[taxon->taxId] = genusTaxID;
+            // taxId2genusId[taxon->taxId] = genusTaxID;
             taxon = taxonomy->taxonNode(taxon->parentTaxId);
         }
         taxId2speciesId[speciesTaxID] = speciesTaxID;
-        taxId2genusId[speciesTaxID] = genusTaxID;
+        // taxId2genusId[speciesTaxID] = genusTaxID;
     }
     in.close();
 }
 
-void KmerMatcher::loadTaxIdList(const LocalParameters & par) {
-    // cout << "Loading the list for taxonomy IDs ... " << std::flush;
-    if (par.contamList != "") {
-        vector<string> contams = Util::split(par.contamList, ",");
-        for (auto &contam : contams) {
-            string fileName = dbDir + "/" + contam + "/taxID_list";
-            if (!FileUtil::fileExists(fileName.c_str())) {
-                std::cout << "TaxID list file for " << contam << " does not exist." << std::endl;
-                continue;
-            }
-            addTaxIdList(fileName);
-        }
-    } else {
-        addTaxIdList(dbDir + "/taxID_list");
-    }
-    // cout << "Done" << endl;
+void KmerMatcher::loadTaxIdList() {
+    addTaxIdList(dbDir + "/taxID_list");
 }
 
 void KmerMatcher::loadTaxIdLists(const std::vector<std::string> & dbDirs) {
@@ -180,10 +146,6 @@ bool KmerMatcher::matchKmers(
 
     unsigned int mask = ~((static_cast<unsigned int>(par.skipRedundancy == 0) << 31)); 
 
-    if (par.lazyInfo == 0) {
-        std::cout << "Note: --lazy-info 0 is deprecated and ignored; "
-                     "lazy info fetching is always used." << std::endl;
-    }
     std::cout << "Reference k-mer search : " << flush;
     time_t beforeSearch = time(nullptr);
     const uint64_t ioNanos0 = ioProfEnabled() ? ioProfNanos().load() : 0;
@@ -199,10 +161,8 @@ bool KmerMatcher::matchKmers(
         tlsDecodeNanos = 0;
         tlsFetchNanos = 0;
         tlsHammingNanos = 0;
+
         Buffer<Match> localMatches(1024 * 1024);
-        // Lazy info: tax IDs are fetched per AA-matched candidate group
-        // instead of being streamed alongside the metamers, so info-file
-        // regions that never match a query are never read.
         DeltaIdxReader * deltaIdxReaders = new DeltaIdxReader(
             db + "/diffIdx",
             db + "/info",
@@ -210,7 +170,7 @@ bool KmerMatcher::matchKmers(
             SEARCH_DELTA_BUFFER,
             true /* lazyInfo */,
             true /* deferInitialFill: setReadPosition() seeks before any read */,
-            true /* prefetch-eligible (active with METABULI_PREFETCH=1) */);
+            true /* prefetch */);
         std::vector<Kmer> candidates;
         std::vector<Match> filteredMatches;
         std::vector<uint8_t> hammings;
@@ -230,8 +190,6 @@ bool KmerMatcher::matchKmers(
                 continue;
 
             deltaIdxReaders->setReadPosition(querySplits[i].diffIdxSplit);
-            // Pointer-based scan over the decoded window of bare metamer
-            // values; tax IDs arrive later via fetchInfos().
             const uint64_t * tCur;
             const uint64_t * tEnd;
             deltaIdxReaders->currentWindow(tCur, tEnd);
@@ -285,11 +243,7 @@ bool KmerMatcher::matchKmers(
                 qKmer = currentQKmer;
                 qKmerAA = currentQKmerAA;
 
-                // Skip target k-mers lexicographically smaller at amino acid
-                // level. AA bits are the high bits and qKmerAA has the DNA
-                // bits cleared, so AA(v) >= qKmerAA <=> v >= qKmerAA and the
-                // sorted window can be searched directly: a short linear probe
-                // for the common small gap, then a binary search for long ones.
+                // Skip targets
                 while (!streamDone) {
                     const uint64_t * probeEnd = (tEnd - tCur > 32) ? tCur + 32 : tEnd;
                     while (tCur < probeEnd && *tCur < qKmerAA) {
@@ -304,13 +258,12 @@ bool KmerMatcher::matchKmers(
                     streamDone = !deltaIdxReaders->nextWindow(tCur, tEnd);
                 }
 
-                // No match found - skip to the next query
+                // Match not found - skip to the next query
                 if (streamDone || AminoAcidPart(*tCur) != qKmerAA) {
                     continue;
                 }
 
-                // Match found - load target k-mers matching at amino acid
-                // level. The group is contiguous but may span window refills.
+                // Match found - load AA-matching target k-mers
                 groupStartOrdinal = deltaIdxReaders->ordinalOf(tCur);
                 while (!streamDone) {
                     while (tCur < tEnd && AminoAcidPart(*tCur) == qKmerAA) {
@@ -391,10 +344,6 @@ bool KmerMatcher::matchKmersWithPos(
     std::vector<std::atomic<bool>> splitCheckList(querySplits.size());
     std::atomic<int> hasOverflow{0};
 
-    if (par.lazyInfo == 0) {
-        std::cout << "Note: --lazy-info 0 is deprecated and ignored; "
-                     "lazy info fetching is always used." << std::endl;
-    }
     std::cout << "Reference k-mer search : " << flush;
     time_t beforeSearch = time(nullptr);
     const uint64_t ioNanos0 = ioProfEnabled() ? ioProfNanos().load() : 0;
@@ -411,10 +360,8 @@ bool KmerMatcher::matchKmersWithPos(
         tlsDecodeNanos = 0;
         tlsFetchNanos = 0;
         tlsHammingNanos = 0;
+
         Buffer<MatchWithPos> localMatches(1024 * 1024);
-        // Lazy info: tax IDs and positions are fetched per AA-matched
-        // candidate group instead of being streamed alongside the metamers,
-        // so info/pos-file regions that never match a query are never read.
         DeltaIdxReader * deltaIdxReaders = new DeltaIdxReader(
                 targetDiffIdxFileName,
                 targetInfoFileName,
@@ -423,7 +370,7 @@ bool KmerMatcher::matchKmersWithPos(
                 SEARCH_DELTA_BUFFER,
                 true /* lazyInfo */,
                 true /* deferInitialFill: setReadPosition() seeks before any read */,
-                true /* prefetch-eligible (active with METABULI_PREFETCH=1) */);
+                true /* prefetch */);
         std::vector<Kmer> candidates;
         std::vector<MatchWithPos> filteredMatches;
         std::vector<uint8_t> hammings;
@@ -445,9 +392,6 @@ bool KmerMatcher::matchKmersWithPos(
                 continue;
 
             deltaIdxReaders->setReadPosition(querySplits[i].diffIdxSplit);
-            // Pointer-based scan over the decoded window of bare metamer
-            // values; tax IDs and positions arrive later via fetchInfos()
-            // and fetchPoss().
             const uint64_t * tCur;
             const uint64_t * tEnd;
             deltaIdxReaders->currentWindow(tCur, tEnd);
@@ -501,11 +445,7 @@ bool KmerMatcher::matchKmersWithPos(
                 qKmer = currentQKmer;
                 qKmerAA = currentQKmerAA;
 
-                // Skip target k-mers lexicographically smaller at amino acid
-                // level. AA bits are the high bits and qKmerAA has the DNA
-                // bits cleared, so AA(v) >= qKmerAA <=> v >= qKmerAA and the
-                // sorted window can be searched directly: a short linear probe
-                // for the common small gap, then a binary search for long ones.
+                // Skip target k-mers smaller at the amino acid level. 
                 while (!streamDone) {
                     const uint64_t * probeEnd = (tEnd - tCur > 32) ? tCur + 32 : tEnd;
                     while (tCur < probeEnd && *tCur < qKmerAA) {
@@ -525,8 +465,7 @@ bool KmerMatcher::matchKmersWithPos(
                     continue;
                 }
 
-                // Match found - load target k-mers matching at amino acid
-                // level. The group is contiguous but may span window refills.
+                // Match found - load target k-mers 
                 groupStartOrdinal = deltaIdxReaders->ordinalOf(tCur);
                 while (!streamDone) {
                     while (tCur < tEnd && AminoAcidPart(*tCur) == qKmerAA) {
@@ -619,11 +558,7 @@ std::vector<QueryKmerSplit> KmerMatcher::makeQueryKmerSplits(
         }
     }
 
-    // Divide query k-mer list into blocks for multi threading. Oversplit
-    // relative to the thread count so schedule(dynamic) can balance
-    // match-dense regions and the number of concurrent I/O streams does not
-    // decay to the few threads holding the slowest splits. Each extra split
-    // rescans from its anchor, so the overhead is bounded by the anchor count.
+    // Divide query k-mer list into blocks for multi threading.
     size_t numSplits = std::min(static_cast<size_t>(par.threads) * 4, numOfDiffIdxSplits_use);
     numSplits = std::max(numSplits, static_cast<size_t>(par.threads)); // at least one split per thread
     numSplits = std::max<size_t>(std::min(numSplits, queryKmerNum), 1);
@@ -927,39 +862,6 @@ void KmerMatcher::filterCandidates(
             Kmer tKmer = candPtr[h];
             tKmer.tInfo.speciesId = taxId2speciesId[candPtr[h].id];
             filteredMatches.emplace_back(qKmer, tKmer, posId);
-        }
-    }
-}
-
-// It compares query k-mers to target k-mers.
-// If a query has matches, the matches with the smallest hamming distance will be selected
-void KmerMatcher::compareDna(uint64_t query,
-                             std::vector<uint64_t> &targetKmersToCompare,
-                             std::vector<uint8_t> & hammingDists,
-                             std::vector<size_t> &selectedMatches,
-                             std::vector<uint8_t> &selectedHammingSum,
-                             std::vector<uint16_t> &selectedHammings,
-                             size_t & selectedMatchIdx,
-                             uint8_t frame) {
-    hammingDists.resize(targetKmersToCompare.size());
-    uint8_t minHammingSum = UINT8_MAX;
-
-    // Calculate hamming distance
-    for (size_t i = 0; i < targetKmersToCompare.size(); i++) {
-        hammingDists[i] = getHammingDistanceSum(query, targetKmersToCompare[i]);
-        minHammingSum = min(minHammingSum, hammingDists[i]);
-    }
-
-    // Select target k-mers that passed hamming criteria
-    selectedMatchIdx = 0;
-    uint8_t maxHamming = min(minHammingSum * 2, 7);
-    for (size_t h = 0; h < targetKmersToCompare.size(); h++) {
-        if (hammingDists[h] <= maxHamming) {
-            selectedHammingSum[selectedMatchIdx] = hammingDists[h];
-            selectedHammings[selectedMatchIdx] = !((frame < 3) ^ (kmerFormat == 2))
-                ? getHammings(query, targetKmersToCompare[h])
-                : getHammings_reverse(query, targetKmersToCompare[h]);
-            selectedMatches[selectedMatchIdx++] = h;
         }
     }
 }

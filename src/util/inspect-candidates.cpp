@@ -2,6 +2,7 @@
 #include "Parameters.h"
 #include "FileUtil.h"
 #include "common.h"
+#include "CoverageMetrics.h"
 #include "TaxonomyWrapper.h"
 #include "CandidateDBReader.h"
 #include "DBReader.h"
@@ -42,8 +43,7 @@
 //                    tail bound P(<= k windows) <= C(W,k) * (k/W)^n.
 //                    Needs a --kmer-pos DB and genome sizes.
 //   --macro-strong-cov <thr> : same occupancy restricted to strong reads
-//                    (score >= thr; span-normalized score for --seq-mode 3
-//                    records) plus strongVsAll = strongRatio / ratio. A true
+//                    (idScore >= thr) plus strongVsAll = strongRatio / ratio. A true
 //                    species keeps strongVsAll near 1; a relative of a
 //                    database-absent organism keeps broad weak coverage while
 //                    its strong reads collapse into shared regions
@@ -249,15 +249,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                         st.windowReads[locus >> 8] += 1;
                     }
                     if (doStrongCov) {
-                        // Long reads (--seq-mode 3, recorded in v3+ records) are
-                        // judged strong on the span-normalized score: idScore is
-                        // depressed by read regions the database cannot cover.
-                        const float strongScore = entry.seqMode == 3
-                            ? spanNormalizedScore(cand.idScore,
-                                                  static_cast<int>(entry.queryLength),
-                                                  static_cast<int>(cand.coveredSpan))
-                            : cand.idScore;
-                        if (strongScore >= strongThreshold) {
+                        if (cand.idScore >= strongThreshold) {
                             st.strongLociReads += 1;
                             st.strongWindows.set(locus >> 8);
                         }

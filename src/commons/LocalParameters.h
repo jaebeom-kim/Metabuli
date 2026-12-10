@@ -36,7 +36,6 @@ public:
     std::vector<MMseqsParameter*> extractUniqueCandidates;
     std::vector<MMseqsParameter*> groupGeneration;
     std::vector<MMseqsParameter*> extract;
-    std::vector<MMseqsParameter*> filter;
     std::vector<MMseqsParameter*> exclusiontest_hiv;
     std::vector<MMseqsParameter*> seqHeader2TaxId;
     std::vector<MMseqsParameter*> grade;
@@ -74,7 +73,6 @@ public:
     std::string unirefNumbers;
 
     // Superkingdom taxonomy id
-    PARAMETER(VIRUS_TAX_ID)
     PARAMETER(BACTERIA_TAX_ID)
     PARAMETER(ARCHAEA_TAX_ID)
 
@@ -202,7 +200,6 @@ public:
 
     // Filter
     PARAMETER(PRINT_MODE)
-    PARAMETER(CONTAM_LIST)
 
     // Sub-DB selection (classify / create-candidates)
     PARAMETER(SUB_DB_LIST)
@@ -213,7 +210,6 @@ public:
     // reformat-db: dedup identical k-mers (format 2)
 
     // Lazy reference-info reads during k-mer search
-    PARAMETER(LAZY_INFO)
 
     // printInfo
     PARAMETER(INFO_BEGIN)
@@ -237,7 +233,6 @@ public:
     PARAMETER(ASSACC2TAXID)
 
     // Superkingdom taxonomy id
-    int virusTaxId;
     int bacteriaTaxId;
     int archaeaTaxId;
 
@@ -362,7 +357,6 @@ public:
 
     // Filter
     int printMode;
-    std::string contamList;
 
     // Sub-DB selection: comma-separated sub-DB names to search ("" = all)
     std::string subDbList;
@@ -375,7 +369,6 @@ public:
 
     // 1: fetch reference tax IDs only for AA-matched k-mer groups (default);
     // 0: stream them alongside the metamers (pre-lazy behavior)
-    int lazyInfo;
 
     // printInfo
     size_t infoBegin;

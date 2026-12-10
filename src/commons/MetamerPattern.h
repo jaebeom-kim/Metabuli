@@ -117,9 +117,8 @@ public:
     int bitPerAA;
     uint64_t codonMask;
     uint64_t aaMask;
-    // Cached "is RegularGeneticCode with the flat 8x8 Hamming table" check;
-    // hammingDistSumBatch() is called once per query AA group, so the
-    // dynamic_cast must not sit on that path.
+
+protected:
     bool regularEightCodonLookup = false;
     // Hamming rows re-padded to a fixed 16-byte stride so the SIMD batch
     // kernels can load a row per position without per-call copying:
@@ -166,6 +165,7 @@ public:
 #endif
     }
 
+public:
     SingleCodePattern(const std::string & customFile);
     SingleCodePattern(std::unique_ptr<GeneticCode> code, int kmerLen)
         : MetamerPattern(0, 0, 0, kmerLen),

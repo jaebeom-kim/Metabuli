@@ -8,6 +8,7 @@
 #include "SeqIterator.h"
 #include "printBinary.h"
 #include "common.h"
+#include "CoverageMetrics.h"
 #include "NcbiTaxonomy.h"
 #include "Debug.h"
 #include "IndexCreator.h"

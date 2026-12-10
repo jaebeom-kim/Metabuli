@@ -2,6 +2,7 @@
 #define METABULI_REPORTER_H
 #include "CandidateDBWriter.h"
 #include "common.h"
+#include "CoverageMetrics.h"
 #include "iostream"
 #include "fstream"
 #include <unordered_map>

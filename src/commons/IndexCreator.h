@@ -170,11 +170,6 @@ protected:
     std::vector<AccessionBatch> accessionBatches;
     std::vector<SpeciesBatch> spBatches;
 
-    // Per-flush chunk files (<n>_diffIdx/<n>_info/<n>_kmerpos) are merge inputs
-    // only; once the merged diffIdx/info/split are written they are dead weight
-    // (hundreds of GB on large builds), so mergeTargetFiles() removes them.
-    // External merge inputs (e.g., updateDB's old database) live in other
-    // directories under different names and are never touched.
     void removeFlushChunks() {
         for (size_t i = 0; i < numOfFlush; ++i) {
             const std::string prefix = dbDir + "/" + std::to_string(i) + "_";
@@ -184,24 +179,22 @@ protected:
         }
     }
 
-    // --mask 3 (auto): tantan for eukaryotic species (catches the long-period
-    // tandem repeats SDUST cannot see; its strand asymmetry is harmless for
-    // single-representative euk genomes), SDUST for everything else (strand-
-    // symmetric, so multi-strain species keep consistent k-mer sets across
-    // genomes and sub-DBs).
     int effectiveMaskMode(TaxID speciesID) const {
+        // Not auto: use the user-specified one
         if (par.maskMode != 3) {
             return par.maskMode;
         }
+        
+        // Auto: tantan for eukrayotes
         if (taxonomy->getEukaryotaTaxID() != 0
             && taxonomy->IsAncestor(taxonomy->getEukaryotaTaxID(), speciesID)) {
             return 1;
         }
+
+        // Auto: SDUST for others
         return 2;
     }
-    // Per-batch multiplier on the k-mer-count reservation estimate. Grown (x2)
-    // when a batch's actual k-mer count exceeds its reservation, so the batch is
-    // re-processed with more room instead of overrunning the shared buffer.
+
     std::vector<float> batchEstimateScale;
     std::unordered_set<TaxID> taxIdSet;
     std::vector<std::string> fastaPaths;
@@ -263,7 +256,7 @@ protected:
         size_t &processedSplitCnt,
         const LocalParameters &par);
 
-    size_t fillTargetKmerBuffer2(
+    size_t fillTargetKmerBufferWithPos(
         Buffer<Kmer> &kmerBuffer,                 
         std::vector<std::atomic<bool>> & batchChecker,
         size_t &processedSpCnt,

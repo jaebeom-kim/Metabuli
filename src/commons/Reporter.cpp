@@ -147,24 +147,23 @@ Reporter::Reporter(const LocalParameters &par, TaxonomyWrapper *taxonomy, const 
             speciesCandidateFileName = par.mappingOutput;
             return;
         }
-        if (par.contamList == "") { // classify module
-            if (par.pairedFileInput()) {
-                outDir = par.filenames[3];
-                jobId = par.filenames[4];
-            } else {
-                outDir = par.filenames[2];
-                jobId = par.filenames[3];
-            }
-            // Output file names
-            reportFileName = outDir + + "/" + jobId + "_report.tsv";
-            readClassificationFileName = outDir + "/" + jobId + "_classifications.tsv";
-            if (par.topSpecies > 0) {
-                speciesCandidateFileName = par.mappingOutput.empty()
-                    ? outDir + "/" + jobId + "_species_candidates"
-                    : par.mappingOutput;
-            }
+        // classify module
+        if (par.pairedFileInput()) {
+            outDir = par.filenames[3];
+            jobId = par.filenames[4];
+        } else {
+            outDir = par.filenames[2];
+            jobId = par.filenames[3];
         }
-    }    
+        // Output file names
+        reportFileName = outDir + "/" + jobId + "_report.tsv";
+        readClassificationFileName = outDir + "/" + jobId + "_classifications.tsv";
+        if (par.topSpecies > 0) {
+            speciesCandidateFileName = par.mappingOutput.empty()
+                ? outDir + "/" + jobId + "_species_candidates"
+                : par.mappingOutput;
+        }
+    }
 }
 
 void Reporter::openSpeciesCandidateFile() {

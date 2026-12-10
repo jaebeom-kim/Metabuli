@@ -84,14 +84,6 @@ LocalParameters::LocalParameters() :
                     typeid(std::string),
                     (void *) &unirefNumbers,
                     "^.*$"),
-        VIRUS_TAX_ID(VIRUS_TAX_ID_ID,
-                     "--virus-taxid",
-                     "Taxonomy ID of virus taxon",
-                     "NCBI: 10239 \nCUSTOM: Check names.dmp file ",
-                     typeid(int),
-                     (void *) &virusTaxId,
-                     "^[0-9]+$",
-                MMseqsParameter::COMMAND_ALIGN),
         BACTERIA_TAX_ID(BACTERIA_TAX_ID_ID,
                         "--bacteria-taxid",
                         "Taxonomy ID of bacteria taxon",
@@ -493,7 +485,7 @@ LocalParameters::LocalParameters() :
         MACRO_STRONG_COV(MACRO_STRONG_COV_ID,
                 "--macro-strong-cov",
                 "inspect-candidates: strong-read score threshold for stratified occupancy (0 disables)",
-                "inspect-candidates: score threshold above which a credited read counts as strong (span-normalized score for --seq-mode 3 records). >0 adds the genome-window occupancy of strong reads and its comparison to the all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong reads collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
+                "inspect-candidates: idScore threshold above which a credited read counts as strong. >0 adds the genome-window occupancy of strong reads and its comparison to the all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong reads collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
                 typeid(float),
                 (void *) &inspectMacroStrongCov,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -842,13 +834,6 @@ LocalParameters::LocalParameters() :
                        typeid(int),
                        (void *) &printMode,
                        "[1-2]"),
-        CONTAM_LIST(CONTAM_LIST_ID,
-                   "--contam-list",
-                   "List of contaminants to be filtered",
-                   "List of taxids to be filtered",
-                     typeid(std::string),
-                        (void *) &contamList,
-                        "^.*$"),
         SUB_DB_LIST(SUB_DB_LIST_ID,
                    "--sub-dbs",
                    "Comma-separated sub-DB names (default: all)",
@@ -863,13 +848,6 @@ LocalParameters::LocalParameters() :
                      typeid(std::string),
                         (void *) &outSubDb,
                         "^.*$"),
-        LAZY_INFO(LAZY_INFO_ID,
-                   "--lazy-info",
-                   "Fetch reference tax IDs only for matched k-mers (0: off, 1: on)",
-                   "1: read reference tax IDs only for AA-matched k-mer groups, skipping info-file regions without matches. 0: stream them with the k-mers.",
-                     typeid(int),
-                        (void *) &lazyInfo,
-                        "^[0-1]{1}$"),
         INFO_BEGIN(INFO_BEGIN_ID,
                 "--info-begin",
                 "Begin of the info to print",
@@ -992,7 +970,6 @@ LocalParameters::LocalParameters() :
     minUniqueBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
-    virusTaxId = 10239;
     bacteriaTaxId = 2;
     archaeaTaxId = 2157;
 
@@ -1040,14 +1017,12 @@ LocalParameters::LocalParameters() :
 
     // Filter
     printMode = 0;
-    contamList = "";
 
     // Sub-DB selection
     subDbList = "";
     outSubDb = "";
 
     // Lazy info reads
-    lazyInfo = 1;
 
     // classified to full taxonomy
     removeUnclassified = false;
@@ -1092,7 +1067,6 @@ LocalParameters::LocalParameters() :
     build.push_back(&NO_MASK_TAXA);
     build.push_back(&SKIP_PRODIGAL_TAXA);
     build.push_back(&GV_BINS);
-    build.push_back(&VIRUS_TAX_ID); // clade root for --gv-bins gating
     build.push_back(&MIN_EUK_CONTIG_LEN);
     build.push_back(&SDUST_T);
     build.push_back(&SDUST_W);
@@ -1123,7 +1097,6 @@ LocalParameters::LocalParameters() :
     updateDB.push_back(&NO_MASK_TAXA);
     updateDB.push_back(&SKIP_PRODIGAL_TAXA);
     updateDB.push_back(&GV_BINS);
-    updateDB.push_back(&VIRUS_TAX_ID); // clade root for --gv-bins gating
     updateDB.push_back(&MIN_EUK_CONTIG_LEN);
 
     // add-sub-db (same build options as updateDB)
@@ -1172,7 +1145,6 @@ LocalParameters::LocalParameters() :
     classify.push_back(&MAX_SHIFT);
     classify.push_back(&GAP_PENALTY);
     classify.push_back(&SUB_DB_LIST);
-    classify.push_back(&LAZY_INFO);
 
     //classify-candidates
     classifyCandidates.push_back(&PARAM_THREADS);
@@ -1226,7 +1198,6 @@ LocalParameters::LocalParameters() :
     createCandidates.push_back(&MAX_SHIFT);
     createCandidates.push_back(&GAP_PENALTY);
     createCandidates.push_back(&SUB_DB_LIST);
-    createCandidates.push_back(&LAZY_INFO);
 
     // filter-candidates (prune a species-candidate DB)
     filterCandidates.push_back(&PARAM_THREADS);
@@ -1317,23 +1288,6 @@ LocalParameters::LocalParameters() :
     groupGeneration.push_back(&WEIGHT_MODE);
  
 
-    // filter 
-    filter.push_back(&PARAM_THREADS);
-    filter.push_back(&SEQ_MODE);
-    filter.push_back(&VIRUS_TAX_ID);
-    filter.push_back(&MIN_SCORE);
-    filter.push_back(&HAMMING_MARGIN);
-    filter.push_back(&MIN_SP_SCORE);
-    filter.push_back(&PARAM_V);
-    filter.push_back(&RAM_USAGE);
-    filter.push_back(&PRINT_LOG);
-    filter.push_back(&TAXONOMY_PATH);
-    filter.push_back(&PARAM_MASK_RESIDUES);
-    filter.push_back(&PARAM_MASK_PROBABILTY);
-    filter.push_back(&MATCH_PER_KMER);
-    filter.push_back(&PRINT_MODE);
-    filter.push_back(&CONTAM_LIST);
-    
     //updateTargetDB
     exclusiontest_hiv.push_back(&TEST_RANK);
 

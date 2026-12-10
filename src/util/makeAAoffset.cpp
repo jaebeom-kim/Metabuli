@@ -10,6 +10,24 @@
 
 using namespace std;
 
+// 15-bit fragment varint decoder (format 0). Local copy: KmerMatcher dropped
+// its legacy streaming helpers.
+static uint64_t getNextTargetKmer(uint64_t lookingTarget,
+                                  const uint16_t *diffIdxBuffer,
+                                  size_t &diffBufferIdx, size_t &totalPos) {
+    uint64_t diffIn64bit = 0;
+    uint16_t fragment = diffIdxBuffer[diffBufferIdx++];
+    totalPos++;
+    while (!(fragment & 0x8000)) {
+        diffIn64bit |= fragment;
+        diffIn64bit <<= 15u;
+        fragment = diffIdxBuffer[diffBufferIdx++];
+        totalPos++;
+    }
+    diffIn64bit |= (fragment & 0x7FFF);
+    return diffIn64bit + lookingTarget;
+}
+
 int makeAAoffset(int argc, const char **argv, const Command &command){
     LocalParameters &par = LocalParameters::getLocalInstance();
     // setExpandDiffIdxDefault(par);
@@ -67,10 +85,10 @@ int makeAAoffset(int argc, const char **argv, const Command &command){
         }
 
         while (loadedItems >= diffIdxBufferIdx + 7) {
-            currentTargetKmer = KmerMatcher::getNextTargetKmer(currentTargetKmer,
-                                                               diffIdxBuffer,
-                                                               diffIdxBufferIdx,
-                                                               diffIdxPos);
+            currentTargetKmer = getNextTargetKmer(currentTargetKmer,
+                                                  diffIdxBuffer,
+                                                  diffIdxBufferIdx,
+                                                  diffIdxPos);
             // seqIterator->printKmerInDNAsequence(currentTargetKmer);
             //  cout << " " << diffIdxPos << " " << diffIdxBufferIdx << "\n";
             size_t after = diffIdxPos;

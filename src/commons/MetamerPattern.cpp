@@ -660,27 +660,6 @@ void SingleCodePattern::hammingDistSumBatch(
     }
 }
 
-// uint8_t SingleCodePattern::hammingDistSum(
-//     uint64_t kmer1, 
-//     uint64_t kmer2) const 
-// {
-//     uint8_t hammingSum = 0;
-//     const uint64_t aaPart = kmer1 >> totalDNABits;  
-//     int aaBitSum = 0;
-//     int dnaBitSum = 0;
-//     for (int i = 0; i < kmerLen; ++i) { // kmerLen is correct. Not windowSize 
-//         const int aa = (aaPart >> aaBitSum) & aaMask;
-//         const int codon1 = (kmer1 >> dnaBitSum) & codonMask;
-//         const int codon2 = (kmer2 >> dnaBitSum) & codonMask;
-//         hammingSum += geneticCode->getHammingDist(aa, codon1, codon2);
-//         aaBitSum += bitPerAA;
-//         dnaBitSum += bitPerCodon;
-//     }  
-//     return hammingSum;
-// }
-
-
-
 uint8_t SpacedPattern::hammingDistSum(
     uint64_t kmer1,    // Query k-mer
     uint64_t kmer2,    // Target k-mer

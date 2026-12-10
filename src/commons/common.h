@@ -27,35 +27,9 @@
 
 #define likely(x) __builtin_expect((x),1)
 #define unlikely(x) __builtin_expect((x),0)
-#define AA(kmer) ((kmer) & ~16777215)
 
 extern const std::string atcg;
 extern const std::string iRCT;
-
-struct CovMetric {
-    double evenness;
-    double coverage;
-    double adjustedEvenness;
-    double unifiedScore;
-    double macroCoverage;
-    // Genome-window breadth ratio (k/E, same formula as filter-candidates'
-    // --min-breadth-ratio gate) of reads classified as a genuine sole winner:
-    // one coverageLocus per read; reads resolved by the priority/--exp-tiebreak
-    // tie restriction are neither LCA nor sole winner and contribute nothing.
-    // Set by the report-building code, not computeCoverageMetric. -1 = not
-    // evaluable (printed as '-').
-    double breadthRatio = -1.0;
-};
-
-// Compute genome-coverage metrics for one species from its per-bin hit counts.
-// `bins` is a genome-position histogram (posId -> count), `readCnt` the number of
-// reads contributing to it, `totalReadLength` their summed length, `genomeSize`
-// the species genome size. Shared by the classify and filter-candidates paths.
-CovMetric computeCoverageMetric(
-    const std::vector<uint8_t> &bins,
-    uint64_t readCnt,
-    uint64_t totalReadLength,
-    uint64_t genomeSize);
 
 
 struct SpeciesCandidate {
@@ -63,11 +37,6 @@ struct SpeciesCandidate {
     float idScore = 0.0f;
     float subScore = 0.0f;
     float logE = 0.0f;
-    // Total query length covered by this species' combined match paths
-    // (record format v4+; 0 = unknown). Lets downstream recover the
-    // span-normalized score (see spanNormalizedScore) on long reads, where
-    // idScore is depressed by read regions the database cannot cover.
-    uint32_t coveredSpan = 0;
     std::vector<std::pair<TaxID, uint32_t>> taxCnt;
     // Unique genome bins (k-mer positions, posId) this read touched for this
     // species. Populated only when the DB stores k-mer positions. Used later to
@@ -75,71 +44,11 @@ struct SpeciesCandidate {
     std::vector<uint16_t> kmerPositions;
 };
 
-// Tie-margin factor shared by classify-candidates (chooseBestTaxonFromCandidates)
-// and filter-candidates. A candidate ties with the top hit when its score is
-// strictly greater than bestScore * this factor. The factor scales with the best
-// idScore so higher-confidence reads use a tighter margin. Every tie decision in
-// both commands must go through this so "survives filtering" and "resolves to one
-// species at classification" use the exact same rule.
 inline float tieMarginFactor(float bestIdScore, float tieRatio) {
     const float diff = 0.09f;
     return (tieRatio - diff) + (bestIdScore * diff);
 }
 
-// Identity within the matched regions of a read. idScore is normalized by the
-// full read length, so on long reads it conflates "low identity everywhere"
-// with "part of the read has no database counterpart". Re-normalizing by the
-// covered span (total query length under the species' combined match paths)
-// recovers how well the matched regions themselves match. Falls back to
-// idScore when the span is unknown (0: pre-v4 record, or no selected species).
-inline float spanNormalizedScore(float idScore, int queryLength, int coveredSpan) {
-    if (coveredSpan <= 0) {
-        return idScore;
-    }
-    const float score = idScore * static_cast<float>(queryLength) / static_cast<float>(coveredSpan);
-    return score > 1.0f ? 1.0f : score;
-}
-
-// Number of coverage windows a genome actually has. K-mer position bins
-// (1..65535; 0 = no position) are grouped into windows of 256 bins
-// (window = locus >> 8): a genome of 65,535 bp or more has 256 windows,
-// smaller genomes proportionally fewer. Shared by computeCoverageMetric's
-// macro-bin coverage and per-species breadth statistics; windows deliberately
-// stay this coarse (256 max) because regions shared between related genomes
-// are much longer than a fine bin.
-int genomeWindowCount(uint64_t genomeSize);
-
-// One representative genome locus for a read's candidate: the median of its
-// (sorted, deduplicated) k-mer position bins, ignoring 0 ("no position").
-// Returns 0 when the candidate carries no position information.
-uint16_t coverageLocus(const std::vector<uint16_t> &positions);
-
-// log10 of the uniform-placement tail bound P(n loci occupy <= k of W windows)
-// <= C(W,k) * (k/W)^n, clamped at 0 (the bound exceeds 1 when the occupancy is
-// unremarkable). Exact enough at small n (where a normal approximation of the
-// occupancy count is unusable) and conservative at large n. Shared by
-// inspect-candidates reporting and filter-candidates' breadth gate.
-double breadthLog10P(int W, int k, uint32_t n);
-
-// Breadth ratio k/E: occupied windows k over the uniform-placement expectation
-// E = W(1 - (1 - 1/W)^n) for n one-locus-per-read loci in W windows. Same
-// formula as inspect-candidates' `ratio` column and filter-candidates'
-// --min-breadth-ratio gate. Returns -1 (not evaluable) when W < 2 or n == 0.
-inline double breadthRatio(int windowCnt, int occupiedWindows, uint64_t lociReads) {
-    if (windowCnt < 2 || lociReads == 0) {
-        return -1.0;
-    }
-    const double W = static_cast<double>(windowCnt);
-    const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(lociReads)));
-    return E > 0.0 ? static_cast<double>(occupiedWindows) / E : -1.0;
-}
-
-// Load speciesId -> genome size from species2genomeSize.tsv (col0 = speciesId,
-// col2 = genome size). The file sits next to each k-mer list: at the top level
-// for classic DBs, under kmer-lists/<name>/ for sub-DB layout DBs (matching
-// Classifier::parseSp2GenomeSize, which reads it per sub-DB). Warns and returns
-// an empty map when no file is found anywhere.
-std::unordered_map<TaxID, uint64_t> loadSpeciesGenomeSizes(const std::string &dbDir);
 
 struct Assembly {
     std::string name;
@@ -159,14 +68,6 @@ struct Assembly {
                   << ", FamilyID: " << familyId
                   << ", OrderID: " << orderId << std::endl;
     }
-};
-
-struct KmerCnt {
-    KmerCnt(size_t length, size_t kmerCnt, size_t totalCnt) : length(length), kmerCnt(kmerCnt), totalCnt(totalCnt) {}
-    KmerCnt() : length(0), kmerCnt(0), totalCnt(0){}
-    size_t length;
-    size_t kmerCnt;
-    size_t totalCnt;
 };
 
 struct CDSinfo{
@@ -311,9 +212,6 @@ struct Buffer {
 };
 
 // --- Optional I/O profiling (METABULI_IO_PROF=1) -----------------------------
-// Accumulates wall time spent blocked in ReadBuffer freads and bytes read,
-// summed across threads. KmerMatcher prints per-search deltas when the env
-// var is set; otherwise the only overhead is a cached-bool check per refill.
 inline bool ioProfEnabled() {
     static const bool enabled = getenv("METABULI_IO_PROF") != nullptr;
     return enabled;
@@ -332,11 +230,9 @@ inline std::atomic<uint64_t> & ioPrefetchChunks() {
     static std::atomic<uint64_t> v{0};
     return v;
 }
+
+
 // --- Optional CPU-phase profiling (METABULI_CPU_PROF=1) ----------------------
-// Breaks the reference k-mer search's thread time into decode (varint ->
-// values), info fetch, and hamming/filter phases. Hot functions accumulate
-// into thread-locals (no atomics on the hot path); the search loop flushes
-// them into the global counters once per thread per batch.
 inline bool cpuProfEnabled() {
     static const bool enabled = getenv("METABULI_CPU_PROF") != nullptr;
     return enabled;
@@ -376,13 +272,6 @@ struct CpuPhaseTimer {
 };
 
 // --- Adaptive read-ahead (METABULI_PREFETCH) ---------------------------------
-// Eligible ReadBuffers can switch to a double-buffered mode: while the
-// consumer drains one half, a background worker freads the next chunk into
-// the other half, overlapping disk reads with decoding/compute. Overlap only
-// pays when reads actually block on the device; on page-cache hits it costs
-// handshakes, cross-core cache transfers, and extra memcpy CPU. By default
-// each stream therefore decides for itself from its measured fread speed
-// (auto). METABULI_PREFETCH=1 forces overlap on, =0 forces it off.
 inline int ioPrefetchMode() { // 0 = forced off, 1 = forced on, 2 = auto
     static const int mode = []() {
         const char * v = getenv("METABULI_PREFETCH");
@@ -753,7 +642,6 @@ inline bool fileExist(const std::string& name) {
     }
 }
 
-void process_mem_usage(double& vm_usage, double& resident_set);
 
 TaxonomyWrapper * loadTaxonomy(const std::string & dbDir, const std::string & taxonomyDir = "");
 
@@ -814,7 +702,6 @@ int availableCpus();
 // value appears in the parameter dump and an explicit --threads overrides it.
 void setCpuThreadDefault(LocalParameters & par);
 
-int searchAccession2TaxID(const std::string & name, const std::unordered_map<std::string, int> & acc2taxid);
 
 template <typename T>
 size_t loadBuffer(FILE *fp, T *buffer, size_t &bufferIdx, size_t number, int cnt) {
@@ -829,41 +716,6 @@ size_t loadBuffer(FILE *fp, T *buffer, size_t &bufferIdx, size_t number) {
     return fread(buffer, sizeof(T), number, fp);
 }
 
-
-// template <typename T>
-// size_t loadBuffer2(FILE *fp, T *buffer, size_t number, int cnt) {
-//     fseek(fp, cnt * sizeof(T), SEEK_CUR);
-//     return fread(buffer, sizeof(T), number, fp);
-// }
-
-template <typename T>
-size_t loadBuffer2(FILE *fp, T *buffer, size_t number, size_t unused) {
-    memmove(buffer,
-            buffer + (number - unused),
-            unused * sizeof(T));
-    size_t readCount = fread(buffer + unused, sizeof(T), number - unused, fp);
-    return readCount + unused;
-}
-
-template <typename T>
-size_t loadBuffer2(FILE *fp, T *buffer, size_t number) {
-    return fread(buffer, sizeof(T), number, fp);
-}
-
-
-template <typename T>
-inline T getElement(
-    size_t bufferSize,
-    FILE *kmerInfoFp,
-    T *infoBuffer,
-    size_t &infoBufferIdx) 
-{
-    if (unlikely(infoBufferIdx >= bufferSize)) {
-        loadBuffer(kmerInfoFp, infoBuffer, infoBufferIdx, bufferSize,
-                static_cast<int>(infoBufferIdx - bufferSize));
-    }
-    return infoBuffer[infoBufferIdx];
-}
 
 void getObservedAccessionList(const std::string & fnaListFileName,
                               std::vector<std::string> & fastaList,
@@ -926,19 +778,6 @@ public:
 };
 
 inline uint64_t extract_bits(uint64_t value, unsigned int start_bit, unsigned int block_size) {
-    // Edge case handling: If block_size is 64, the mask is ~0ULL (all bits set).
-    // (1ULL << 64) is Undefined Behavior, so we handle 64 separately.
-    // if (block_size >= 64) {
-    //     return value;
-    // }
-
-    // // Generalized Mask Creation: (2^L - 1) << start_bit
-    // // 1. (1ULL << block_size) - 1  -> Creates the L-bit mask (0b11...1)
-    // // 2. (...) << start_bit      -> Shifts the mask to the correct position
-    // uint64_t full_mask = ((1ULL << block_size) - 1) << start_bit;
-
-    // // Apply the mask and shift down (normalization)
-    // return (value & full_mask) >> start_bit;
     return (value & (((1ULL << block_size) - 1) << start_bit)) >> start_bit;
 }
 
@@ -967,8 +806,6 @@ inline double computeLEM_logE(
 
 uint32_t parseMask(const char* s);
 
-uint32_t safe_right_shift_32(uint32_t value, unsigned int shift);
-uint32_t safe_left_shift_32(uint32_t value, unsigned int shift);
 
 std::string reverseComplement(std::string &read);
 

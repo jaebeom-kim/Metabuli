@@ -2,6 +2,7 @@
 #include "Parameters.h"
 #include "FileUtil.h"
 #include "common.h"
+#include "CoverageMetrics.h"
 #include "CandidateDBReader.h"
 #include "CandidateDBWriter.h"
 #include "DBReader.h"

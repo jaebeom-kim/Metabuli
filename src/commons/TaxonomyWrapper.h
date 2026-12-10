@@ -122,17 +122,31 @@ public:
         return eukaryotaTaxID;
     }
 
-    void setEukaryoteTaxID() {
+    TaxID getVirusTaxID() const {
+        return virusTaxID;
+    }
+
+    // Cache the clade roots that gate domain-specific behavior (mask routing
+    // and eukaryote thresholds; --gv-bins virus gating). Matched by NAME so
+    // renumbered/custom taxonomies keep working; 0 when the clade is absent,
+    // which switches the dependent features off.
+    void setCladeRootTaxIDs() {
+        eukaryotaTaxID = 0;
+        virusTaxID = 0;
         for (size_t i = 0; i < maxNodes; i++) {
             if (taxonNodes[i].nameIdx == 0) {
                 continue;
             }
-            if (strcmp(block->getString(taxonNodes[i].nameIdx), "Eukaryota") == 0) {
+            const char * name = block->getString(taxonNodes[i].nameIdx);
+            if (eukaryotaTaxID == 0 && strcmp(name, "Eukaryota") == 0) {
                 eukaryotaTaxID = taxonNodes[i].taxId;
+            } else if (virusTaxID == 0 && strcmp(name, "Viruses") == 0) {
+                virusTaxID = taxonNodes[i].taxId;
+            }
+            if (eukaryotaTaxID != 0 && virusTaxID != 0) {
                 return;
             }
         }
-        eukaryotaTaxID = 0;
     }
 
     TaxID getInternalTaxID(TaxID originalTaxID) const {
@@ -313,6 +327,7 @@ public:
 
 protected:
     TaxID eukaryotaTaxID;
+    TaxID virusTaxID;
     // 0 until renumberWritableFirst() runs; then the largest internal ID that
     // can appear in the info index (see getWritableMaxTaxID()).
     TaxID writableMaxTaxID = 0;

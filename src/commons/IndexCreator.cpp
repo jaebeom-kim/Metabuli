@@ -107,7 +107,6 @@ IndexCreator::IndexCreator(
 {
     dbDir = par.filenames[0];
     // if (par.reducedAA) {
-    //     geneticCode = new ReducedGeneticCode();
     // } else {
         geneticCode = new RegularGeneticCode();
     // }
@@ -121,7 +120,6 @@ IndexCreator::IndexCreator(
 {
     dbDir = par.filenames[0];
     // if (par.reducedAA) {
-    //     geneticCode = new ReducedGeneticCode();
     // } else {
         geneticCode = new RegularGeneticCode();
     // }
@@ -430,7 +428,7 @@ void IndexCreator::createIndexWithPos() {
         // k-mers overran the reservation), the buffer holds only tombstones;
         // skip the sort/write and retry with the enlarged estimates.
         time_t extractStart = time(nullptr);
-        if (fillTargetKmerBuffer2(kmerBuffer, batchChecker, processedSpCnt, par) == 0) {
+        if (fillTargetKmerBufferWithPos(kmerBuffer, batchChecker, processedSpCnt, par) == 0) {
             continue;
         }
         cout << "K-mer extraction: " << time(nullptr) - extractStart << " s" << endl;
@@ -1642,7 +1640,7 @@ void IndexCreator::makeIntergenicKmerList(
     delete kseq;
 }
 
-size_t IndexCreator::fillTargetKmerBuffer2(
+size_t IndexCreator::fillTargetKmerBufferWithPos(
     Buffer<Kmer> &kmerBuffer,
     std::vector<std::atomic<bool>> & batchChecker,
     size_t &processedSpCnt,
@@ -1650,10 +1648,7 @@ size_t IndexCreator::fillTargetKmerBuffer2(
 {
     std::atomic<int> hasOverflow{0};
     std::atomic<size_t> processedInThisRun{0};
-    // --gv-bins: prodigal-gv bins join meta-mode bin selection, but only for
-    // species under the virus clade root (everything else stays stock-exact).
-    const TaxID virusTaxID = par.gvBins
-        ? std::max(0, taxonomy->getInternalTaxID(par.virusTaxId)) : 0;
+    const TaxID virusTaxID = par.gvBins ? taxonomy->getVirusTaxID() : 0;
 #pragma omp parallel default(none), shared(kmerBuffer, batchChecker, processedSpCnt, hasOverflow, processedInThisRun, par, cout, virusTaxID)
     {
         ProbabilityMatrix probMatrix(*subMat);
@@ -2058,9 +2053,7 @@ size_t IndexCreator::fillTargetKmerBuffer(Buffer<Kmer> &kmerBuffer,
                                           size_t &processedBatchCnt,
                                           const LocalParameters &par) {
     std::atomic<int> hasOverflow{0};
-    // --gv-bins: see fillTargetKmerBuffer2.
-    const TaxID virusTaxID = par.gvBins
-        ? std::max(0, taxonomy->getInternalTaxID(par.virusTaxId)) : 0;
+    const TaxID virusTaxID = par.gvBins ? taxonomy->getVirusTaxID() : 0;
 #pragma omp parallel default(none), shared(kmerBuffer, batchChecker, processedBatchCnt, hasOverflow, par, cout, virusTaxID)
     {
         ProbabilityMatrix probMatrix(*subMat);

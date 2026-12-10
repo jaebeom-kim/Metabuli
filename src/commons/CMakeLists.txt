@@ -1,5 +1,7 @@
 set(commons_source_files
         commons/common.h
+        commons/CoverageMetrics.cpp
+        commons/CoverageMetrics.h
 	 	commons/IndexCreator.cpp
         commons/IndexCreator.h
         commons/Kmer.h

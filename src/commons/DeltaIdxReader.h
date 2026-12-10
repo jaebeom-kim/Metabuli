@@ -21,25 +21,6 @@
 #define MEM_SIZE_16MB ((size_t) (16 * 1024 * 1024))
 #define MEM_SIZE_32MB ((size_t) (32 * 1024 * 1024))
 
-// --- Branchless LEB128 delta decoding (assumes little-endian) ---------------
-// Format 1 stores a delta as big-fragment-first 7-bit groups whose LAST byte
-// carries an end flag in its top bit. The naive byte-by-byte loop pays a
-// data-dependent branch plus a serial shift-or per fragment; with 1-5
-// fragments per delta those branches mispredict often. This decoder instead
-// loads 8 bytes once, locates the end flag with ctz, and compacts the
-// fragments with SWAR merges — measured 1.4-1.6x the loop decoder across
-// realistic delta mixes.
-//
-// The 15-bit format 0 decoder deliberately stays a plain loop: its deltas are
-// mostly 1-2 fragments, the loop branch predicts well, and speculative
-// execution across iterations beats any branchless rewrite (measured: SWAR
-// and batched-window variants were 0.3-1.1x, a net loss).
-//
-// Safety: callers refill their buffer whenever fewer than one max-size delta
-// remains, so mid-stream the 8-byte load stays within valid data. Near EOF it
-// may read stale bytes past `end` but still inside the allocation; they never
-// affect the result because ctz picks the FIRST end flag, which belongs to
-// the current (valid) delta.
 static inline uint64_t decodeDelta7(uint8_t *&p) {
     uint64_t x;
     std::memcpy(&x, p, 8);
@@ -171,6 +152,7 @@ public:
     }
 
 };
+
 class DeltaIdxReader {
 private:
     std::string deltaIdxFileName;
@@ -178,11 +160,9 @@ private:
     std::string posFileName;
     size_t totalValueNum;
     bool hasPos = false;
+    uint8_t diffIdxFormat = 0;
 
-    // To manage values. Non-lazy mode decodes into 16-byte Kmers (value + tax
-    // ID). Lazy mode never stores IDs in this buffer (fetchInfos() supplies
-    // them per candidate group), so it uses a bare uint64 array instead: half
-    // the stride, half the L2 footprint, and no dead id stores.
+    // To manage values
     size_t valueBufferSize;
     Kmer * valueBuffer = nullptr;          // non-lazy mode
     uint64_t * lazyValueBuffer = nullptr;  // lazy mode
@@ -190,67 +170,64 @@ private:
     size_t valueCnt;
     uint64_t lastValue;
     
-    // To manage delta indices
-    ReadBuffer<uint16_t> deltaIdxBuffer;
-    // diffIdx encoding: 0 = 15-bit fragment varint (as freshly written by a
-    // build); 2 = dedup: LEB128 deltas of DISTINCT values only, plus a sibling
-    // dupBits bitmap with one bit per entry (1 = same value as the previous
-    // entry) -- what reformat-db produces and builds re-encode to. Format 1
-    // (plain LEB128 without dedup) was an interim format and is rejected at
-    // load. For format 2 the delta stream is byte-granular, so a separate
-    // byte buffer is used and DiffIdxSplit::diffIdxOffset is a byte offset
-    // (not a uint16 count); infoIdxOffset stays an entry ordinal, which is
-    // also the bit position where the bitmap resumes.
-    uint8_t diffIdxFormat = 0;
-    std::unique_ptr<ReadBuffer<uint8_t>> deltaByteBuffer;
-    // Format 2 bitmap state: current word/lane and entries consumed (the
-    // entry cap doubles as EOF detection; bitmap padding bits are never read).
-    std::unique_ptr<ReadBuffer<uint64_t>> dupBitsBuffer;
-    uint64_t dupWord = 0;
-    uint8_t dupLane = 64;
-    size_t dedupEntriesRead = 0;
+    // ---- Delta stream, exactly one active by diffIdxFormat ------------------
+    // Format 0: 15-bit fragment varint stream.
+    struct Format0Stream {
+        std::unique_ptr<ReadBuffer<uint16_t>> buf;
+    };
+    // Format 2: LEB128 deltas of distinct values + dupBits bitmap, with the
+    // mid-word bitmap cursor (the entry cap doubles as EOF detection; bitmap
+    // padding bits are never read).
+    struct DedupStream {
+        std::unique_ptr<ReadBuffer<uint8_t>> deltaBytes;
+        std::unique_ptr<ReadBuffer<uint64_t>> dupBits;
+        uint64_t dupWord = 0;
+        uint8_t dupLane = 64;
+        size_t entriesRead = 0;
+    };
+    Format0Stream fmt0;
+    DedupStream fmt2;
+
+    // ---- Info index layout (both modes) -------------------------------------
     InfoIndexMetadata infoMetadata;
     bool infoIsPacked = false;
-    // Only one info buffer is active. Plain DBs keep the old direct TaxID
-    // pointer path; packed DBs decode from uint64 words.
-    std::unique_ptr<ReadBuffer<TaxID>> plainInfoBuffer;
-    std::unique_ptr<ReadBuffer<uint64_t>> packedInfoBuffer;
     uint8_t packedIdBits = 32;
     uint8_t packedValuesPerWord = 1;
     uint64_t packedIdMask = UINT32_MAX;
-    uint64_t packedCurrentWord = 0;
-    uint8_t packedLane = 0;
-    size_t packedReadCount = 0;
-    // Optional per-k-mer positions, read in lockstep with the info index
-    // (whether that index is plain or packed). Populated only via the
-    // posFileName constructor.
+
+    // ---- Eager info streaming (lockstep with the metamers; !lazyInfo) -------
+    // Exactly one buffer active by infoIsPacked; word/lane/readCount are the
+    // packed stream's mid-word cursor.
+    struct EagerInfo {
+        std::unique_ptr<ReadBuffer<TaxID>> plain;
+        std::unique_ptr<ReadBuffer<uint64_t>> packed;
+        uint64_t word = 0;
+        uint8_t lane = 0;
+        size_t readCount = 0;
+    };
+    EagerInfo eagerInfo;
+
     ReadBuffer<uint16_t> posBuffer;
     bool fileCompleted = false;
     bool valueBufferCompleted = false;
 
-    // --- Lazy info mode (classify-time matchKmers) --------------------------
-    // The metamer stream must be decoded fully (deltas are sequential), but
-    // tax IDs are only needed for AA-matched candidate groups, which are
-    // contiguous ordinal ranges of the sorted k-mer list. In lazy mode next()
-    // skips the info stream entirely; fetchInfos() reads a requested range
-    // through a small seekable window, so info bytes of never-matched regions
-    // are never read from disk.
+    // ---- Lazy info mode (classify-time matchKmers) --------------------------
     bool lazyInfo = false;
     size_t decodeOrdinal = 0;      // ordinal of the next metamer to decode
     size_t bufferBaseOrdinal = 0;  // ordinal of valueBuffer[0]
-    std::unique_ptr<ReadBuffer<TaxID>> fetchPlainBuffer;
-    std::unique_ptr<ReadBuffer<uint64_t>> fetchWordBuffer;
-    size_t fetchCursorOrdinal = SIZE_MAX; // ordinal after the last fetched ID
-    uint64_t fetchWord = 0;
-    uint8_t fetchLane = 0;
-    size_t fetchBufStartElem = SIZE_MAX;  // file element index of the window start
+    struct LazyFetch {
+        std::unique_ptr<ReadBuffer<TaxID>> plain;
+        std::unique_ptr<ReadBuffer<uint64_t>> words;
+        size_t cursorOrdinal = SIZE_MAX;    // ordinal after the last fetched ID
+        uint64_t word = 0;
+        uint8_t lane = 0;
+        size_t bufStartElem = SIZE_MAX;     // file element index of the window start
+        size_t posCursorOrdinal = SIZE_MAX; // ordinal after the last fetched pos
+        size_t posBufStartElem = SIZE_MAX;  // pos window start element
+    };
+    LazyFetch fetch;
     static constexpr size_t FETCH_SEEK_READ = 512; // elements per cold seek (4 KB)
-    // Lazy-mode position fetching: positions are fixed-width uint16, 1:1 with
-    // info ordinals, so posBuffer doubles as the seekable fetch window
-    // (nextPos() never runs in lazy mode). Cursor state mirrors fetchInfos'.
     static constexpr size_t FETCH_WINDOW_POS = 131072; // 256 KB of uint16
-    size_t fetchPosCursorOrdinal = SIZE_MAX; // ordinal after the last fetched pos
-    size_t fetchPosBufStartElem = SIZE_MAX;  // file element index of the window start
 
     void fillValueBufferLazy() {
         CpuPhaseTimer timer(&tlsDecodeNanos);
@@ -284,7 +261,7 @@ private:
     // totalValueNum, so stale bytes past EOF (readable allocation slack) can
     // never emit a value.
     void fillValueBufferLazyDedup() {
-        ReadBuffer<uint8_t> & rb = *deltaByteBuffer;
+        ReadBuffer<uint8_t> & rb = *fmt2.deltaBytes;
         uint8_t * p = rb.p;
         const uint8_t * end = rb.end;
         size_t cnt = valueCnt;
@@ -293,19 +270,19 @@ private:
         uint64_t scratch[64];
 
         while (cnt < valueBufferSize && ord < totalValueNum) {
-            if (unlikely(dupLane == 64)) {
-                if (unlikely(dupBitsBuffer->p >= dupBitsBuffer->end)) {
-                    if (dupBitsBuffer->loadBuffer() == 0) {
+            if (unlikely(fmt2.dupLane == 64)) {
+                if (unlikely(fmt2.dupBits->p >= fmt2.dupBits->end)) {
+                    if (fmt2.dupBits->loadBuffer() == 0) {
                         fileCompleted = true;
                         break;
                     }
                 }
-                dupWord = *dupBitsBuffer->p++;
-                dupLane = 0;
+                fmt2.dupWord = *fmt2.dupBits->p++;
+                fmt2.dupLane = 0;
             }
             const size_t L = std::min<size_t>(
-                {static_cast<size_t>(64 - dupLane), valueBufferSize - cnt, totalValueNum - ord});
-            const uint64_t bits = (dupWord >> dupLane)
+                {static_cast<size_t>(64 - fmt2.dupLane), valueBufferSize - cnt, totalValueNum - ord});
+            const uint64_t bits = (fmt2.dupWord >> fmt2.dupLane)
                 & (L == 64 ? ~0ULL : ((1ULL << L) - 1));
             const size_t zeros = L - static_cast<size_t>(__builtin_popcountll(bits));
 
@@ -362,14 +339,14 @@ private:
                 }
                 lazyValueBuffer[cnt++] = last;
             }
-            dupLane += static_cast<uint8_t>(L);
+            fmt2.dupLane += static_cast<uint8_t>(L);
             ord += L;
         }
         rb.p = p;
         valueCnt = cnt;
         lastValue = last;
         decodeOrdinal = ord;
-        dedupEntriesRead = ord; // keep the per-value (eager) cursor in sync
+        fmt2.entriesRead = ord; // keep the per-value (eager) cursor in sync
     }
 
     // Reads one position in lockstep with the info stream, refilling as needed.
@@ -404,19 +381,19 @@ private:
 
     void fillValueBufferPlain() {
         for (; valueCnt < valueBufferSize; ++valueCnt) {
-            if (unlikely(plainInfoBuffer->p == plainInfoBuffer->end)) {
+            if (unlikely(eagerInfo.plain->p == eagerInfo.plain->end)) {
                 if (hasPos && posBuffer.p != posBuffer.end) {
                     std::cerr << "Error: Info buffer is exhausted but position buffer is not. This should not happen." << std::endl;
                     exit(EXIT_FAILURE);
                 }
-                size_t readCnt = plainInfoBuffer->loadBuffer();
+                size_t readCnt = eagerInfo.plain->loadBuffer();
                 if (readCnt == 0) {
                     fileCompleted = true;
                     break;
                 }
             }
 
-            valueBuffer[valueCnt].tInfo.taxId = *plainInfoBuffer->p++;
+            valueBuffer[valueCnt].tInfo.taxId = *eagerInfo.plain->p++;
             valueBuffer[valueCnt].value = getNextMetamer();
 
             if (hasPos) {
@@ -430,8 +407,8 @@ private:
         static constexpr uint8_t VALUES_PER_WORD = InfoIndex::WORD_BITS / ID_BITS;
         static constexpr uint64_t ID_MASK = (uint64_t{1} << ID_BITS) - 1;
 
-        while (valueCnt < valueBufferSize && packedReadCount < totalValueNum) {
-            if (unlikely(packedLane >= VALUES_PER_WORD)) {
+        while (valueCnt < valueBufferSize && eagerInfo.readCount < totalValueNum) {
+            if (unlikely(eagerInfo.lane >= VALUES_PER_WORD)) {
                 if (unlikely(!loadPackedWord())) {
                     break;
                 }
@@ -441,88 +418,88 @@ private:
             // the packed input buffer again. ID_BITS is a compile-time constant
             // in the common formats, so shifts and masks optimize well.
             while (valueCnt < valueBufferSize &&
-                   packedLane < VALUES_PER_WORD &&
-                   packedReadCount < totalValueNum) {
+                   eagerInfo.lane < VALUES_PER_WORD &&
+                   eagerInfo.readCount < totalValueNum) {
                 valueBuffer[valueCnt].tInfo.taxId =
-                    static_cast<TaxID>((packedCurrentWord >> (packedLane * ID_BITS)) & ID_MASK);
+                    static_cast<TaxID>((eagerInfo.word >> (eagerInfo.lane * ID_BITS)) & ID_MASK);
                 valueBuffer[valueCnt].value = getNextMetamer();
                 if (hasPos) {
                     valueBuffer[valueCnt].tInfo.pos = nextPos();
                 }
                 ++valueCnt;
-                ++packedLane;
-                ++packedReadCount;
+                ++eagerInfo.lane;
+                ++eagerInfo.readCount;
             }
         }
-        if (unlikely(packedReadCount >= totalValueNum)) {
+        if (unlikely(eagerInfo.readCount >= totalValueNum)) {
             fileCompleted = true;
         }
     }
 
     void fillValueBufferPackedGeneric() {
-        while (valueCnt < valueBufferSize && packedReadCount < totalValueNum) {
-            if (unlikely(packedLane >= packedValuesPerWord)) {
+        while (valueCnt < valueBufferSize && eagerInfo.readCount < totalValueNum) {
+            if (unlikely(eagerInfo.lane >= packedValuesPerWord)) {
                 if (unlikely(!loadPackedWord())) {
                     break;
                 }
             }
             while (valueCnt < valueBufferSize &&
-                   packedLane < packedValuesPerWord &&
-                   packedReadCount < totalValueNum) {
+                   eagerInfo.lane < packedValuesPerWord &&
+                   eagerInfo.readCount < totalValueNum) {
                 valueBuffer[valueCnt].tInfo.taxId =
-                    static_cast<TaxID>((packedCurrentWord >> (packedLane * packedIdBits)) & packedIdMask);
+                    static_cast<TaxID>((eagerInfo.word >> (eagerInfo.lane * packedIdBits)) & packedIdMask);
                 valueBuffer[valueCnt].value = getNextMetamer();
                 if (hasPos) {
                     valueBuffer[valueCnt].tInfo.pos = nextPos();
                 }
                 ++valueCnt;
-                ++packedLane;
-                ++packedReadCount;
+                ++eagerInfo.lane;
+                ++eagerInfo.readCount;
             }
         }
-        if (unlikely(packedReadCount >= totalValueNum)) {
+        if (unlikely(eagerInfo.readCount >= totalValueNum)) {
             fileCompleted = true;
         }
     }
 
     inline bool loadPackedWord() {
-        if (unlikely(packedInfoBuffer->p >= packedInfoBuffer->end)) {
-            if (packedInfoBuffer->loadBuffer() == 0) {
+        if (unlikely(eagerInfo.packed->p >= eagerInfo.packed->end)) {
+            if (eagerInfo.packed->loadBuffer() == 0) {
                 fileCompleted = true;
                 return false;
             }
         }
-        packedCurrentWord = *packedInfoBuffer->p++;
-        packedLane = 0;
+        eagerInfo.word = *eagerInfo.packed->p++;
+        eagerInfo.lane = 0;
         return true;
     }
 
     void loadPackedInfoAt(size_t logicalOffset) {
-        packedReadCount = logicalOffset;
+        eagerInfo.readCount = logicalOffset;
         const size_t wordOffset = logicalOffset / packedValuesPerWord;
         const uint8_t targetLane = logicalOffset % packedValuesPerWord;
-        packedInfoBuffer->loadBufferAt(wordOffset);
+        eagerInfo.packed->loadBufferAt(wordOffset);
 
         // Starting exactly on a word boundary lets the normal refill path load
         // the word. Starting inside a word needs that word cached immediately.
-        packedCurrentWord = 0;
-        packedLane = packedValuesPerWord;
+        eagerInfo.word = 0;
+        eagerInfo.lane = packedValuesPerWord;
         if (targetLane != 0) {
             loadPackedWord();
-            packedLane = targetLane;
+            eagerInfo.lane = targetLane;
         }
     }
 
     inline bool readNextPackedIdGeneric(uint32_t &taxId) {
-        if (unlikely(packedReadCount >= totalValueNum)) {
+        if (unlikely(eagerInfo.readCount >= totalValueNum)) {
             return false;
         }
-        if (unlikely(packedLane >= packedValuesPerWord && !loadPackedWord())) {
+        if (unlikely(eagerInfo.lane >= packedValuesPerWord && !loadPackedWord())) {
             return false;
         }
-        taxId = static_cast<uint32_t>((packedCurrentWord >> (packedLane * packedIdBits)) & packedIdMask);
-        ++packedLane;
-        ++packedReadCount;
+        taxId = static_cast<uint32_t>((eagerInfo.word >> (eagerInfo.lane * packedIdBits)) & packedIdMask);
+        ++eagerInfo.lane;
+        ++eagerInfo.readCount;
         return true;
     }
 
@@ -530,15 +507,15 @@ private:
     inline bool readNextPackedId(uint32_t &taxId) {
         static constexpr uint8_t VALUES_PER_WORD = InfoIndex::WORD_BITS / ID_BITS;
         static constexpr uint64_t ID_MASK = (uint64_t{1} << ID_BITS) - 1;
-        if (unlikely(packedReadCount >= totalValueNum)) {
+        if (unlikely(eagerInfo.readCount >= totalValueNum)) {
             return false;
         }
-        if (unlikely(packedLane >= VALUES_PER_WORD && !loadPackedWord())) {
+        if (unlikely(eagerInfo.lane >= VALUES_PER_WORD && !loadPackedWord())) {
             return false;
         }
-        taxId = static_cast<uint32_t>((packedCurrentWord >> (packedLane * ID_BITS)) & ID_MASK);
-        ++packedLane;
-        ++packedReadCount;
+        taxId = static_cast<uint32_t>((eagerInfo.word >> (eagerInfo.lane * ID_BITS)) & ID_MASK);
+        ++eagerInfo.lane;
+        ++eagerInfo.readCount;
         return true;
     }
 
@@ -559,29 +536,29 @@ private:
     // previous value (bit 1) or decode the next distinct delta (bit 0), so
     // every consumer sees the same per-entry value stream as formats 0/1.
     uint64_t getNextMetamerDedup() {
-        if (unlikely(dedupEntriesRead >= totalValueNum)) {
+        if (unlikely(fmt2.entriesRead >= totalValueNum)) {
             return UINT64_MAX;
         }
-        if (unlikely(dupLane == 64)) {
-            if (unlikely(dupBitsBuffer->p >= dupBitsBuffer->end)) {
-                if (dupBitsBuffer->loadBuffer() == 0) {
+        if (unlikely(fmt2.dupLane == 64)) {
+            if (unlikely(fmt2.dupBits->p >= fmt2.dupBits->end)) {
+                if (fmt2.dupBits->loadBuffer() == 0) {
                     return UINT64_MAX;
                 }
             }
-            dupWord = *dupBitsBuffer->p++;
-            dupLane = 0;
+            fmt2.dupWord = *fmt2.dupBits->p++;
+            fmt2.dupLane = 0;
         }
-        const bool dup = (dupWord >> dupLane) & 1;
-        ++dupLane;
-        ++dedupEntriesRead;
+        const bool dup = (fmt2.dupWord >> fmt2.dupLane) & 1;
+        ++fmt2.dupLane;
+        ++fmt2.entriesRead;
         if (!dup) {
-            if (unlikely(deltaByteBuffer->end - deltaByteBuffer->p < 10)) {
-                size_t readCnt = deltaByteBuffer->loadBuffer(deltaByteBuffer->end - deltaByteBuffer->p);
+            if (unlikely(fmt2.deltaBytes->end - fmt2.deltaBytes->p < 10)) {
+                size_t readCnt = fmt2.deltaBytes->loadBuffer(fmt2.deltaBytes->end - fmt2.deltaBytes->p);
                 if (readCnt == 0) {
                     return UINT64_MAX;
                 }
             }
-            lastValue += decodeDelta7(deltaByteBuffer->p);
+            lastValue += decodeDelta7(fmt2.deltaBytes->p);
         }
         return lastValue;
     }
@@ -590,14 +567,14 @@ private:
         if (unlikely(diffIdxFormat == 2)) {
             return getNextMetamerDedup();
         }
-        if (unlikely(deltaIdxBuffer.end - deltaIdxBuffer.p < 5)) {
-            size_t readCnt = deltaIdxBuffer.loadBuffer(deltaIdxBuffer.end - deltaIdxBuffer.p);
+        if (unlikely(fmt0.buf->end - fmt0.buf->p < 5)) {
+            size_t readCnt = fmt0.buf->loadBuffer(fmt0.buf->end - fmt0.buf->p);
             if (readCnt == 0) {
                 return UINT64_MAX; // No more values
             }
         }
 
-        uint16_t* p = deltaIdxBuffer.p;
+        uint16_t* p = fmt0.buf->p;
         uint64_t diffIn64bit = 0;
         uint16_t word;
 
@@ -606,7 +583,7 @@ private:
             diffIn64bit = (diffIn64bit << 15) | (word & 0x7FFF);
         } while ((word & 0x8000) == 0);
 
-        deltaIdxBuffer.p = p;
+        fmt0.buf->p = p;
         lastValue += diffIn64bit;
         return lastValue;
     }
@@ -656,7 +633,6 @@ public:
         : deltaIdxFileName(deltaIdxFileName),
         infoFileName(infoFileName),
         valueBufferSize(valueBufferSize),
-        deltaIdxBuffer(deltaIdxFileName, readBufferSize, prefetch),
         infoMetadata(InfoIndex::loadMetadata(infoFileName)),
         lazyInfo(lazyInfo)
     {
@@ -678,11 +654,15 @@ public:
         if (diffIdxFormat == 2) {
             // readBufferSize is a uint16 count historically; keep the same byte
             // budget for the byte-granular LEB128 stream.
-            deltaByteBuffer = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
+            fmt2.deltaBytes = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
                                                                     readBufferSize * 2,
                                                                     prefetch);
-            dupBitsBuffer = std::make_unique<ReadBuffer<uint64_t>>(
+            fmt2.dupBits = std::make_unique<ReadBuffer<uint64_t>>(
                 dupBitsFileName(deltaIdxFileName), readBufferSize / 4, prefetch);
+        } else {
+            fmt0.buf = std::make_unique<ReadBuffer<uint16_t>>(deltaIdxFileName,
+                                                                    readBufferSize,
+                                                                    prefetch);
         }
         infoIsPacked = infoMetadata.isPacked();
         // The on-demand fetch window is deliberately small: a seek costs one
@@ -696,26 +676,26 @@ public:
             packedIdMask = InfoIndex::maskForBits(packedIdBits);
             totalValueNum = infoMetadata.idCount;
             if (lazyInfo) {
-                fetchWordBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                fetch.words = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
                                                                          FETCH_WINDOW_WORDS,
                                                                          prefetch);
             } else {
                 // readBufferSize is historically a count of 32-bit IDs. A half-size
                 // uint64 buffer keeps roughly the same byte budget for packed data.
                 const size_t wordBufferSize = std::max<size_t>(1, readBufferSize / 2);
-                packedInfoBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                eagerInfo.packed = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
                                                                           wordBufferSize,
                                                                           prefetch);
-                packedLane = packedValuesPerWord;
+                eagerInfo.lane = packedValuesPerWord;
             }
         } else {
             totalValueNum = FileUtil::getFileSize(infoFileName) / sizeof(TaxID);
             if (lazyInfo) {
-                fetchPlainBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                fetch.plain = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
                                                                       FETCH_WINDOW_IDS,
                                                                       prefetch);
             } else {
-                plainInfoBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                eagerInfo.plain = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
                                                                       readBufferSize,
                                                                       prefetch);
             }
@@ -742,7 +722,6 @@ public:
         infoFileName(infoFileName),
         posFileName(posFileName),
         valueBufferSize(valueBufferSize),
-        deltaIdxBuffer(deltaIdxFileName, readBufferSize, prefetch),
         infoMetadata(InfoIndex::loadMetadata(infoFileName)),
         posBuffer(posFileName, lazyInfo ? FETCH_WINDOW_POS : readBufferSize, prefetch),
         lazyInfo(lazyInfo)
@@ -764,11 +743,15 @@ public:
             exit(EXIT_FAILURE);
         }
         if (diffIdxFormat == 2) {
-            deltaByteBuffer = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
+            fmt2.deltaBytes = std::make_unique<ReadBuffer<uint8_t>>(deltaIdxFileName,
                                                                     readBufferSize * 2,
                                                                     prefetch);
-            dupBitsBuffer = std::make_unique<ReadBuffer<uint64_t>>(
+            fmt2.dupBits = std::make_unique<ReadBuffer<uint64_t>>(
                 dupBitsFileName(deltaIdxFileName), readBufferSize / 4, prefetch);
+        } else {
+            fmt0.buf = std::make_unique<ReadBuffer<uint16_t>>(deltaIdxFileName,
+                                                                    readBufferSize,
+                                                                    prefetch);
         }
         // Position DBs pack their info index like any other DB; positions live
         // in a separate file read in lockstep with the (plain or packed) IDs.
@@ -781,24 +764,24 @@ public:
             packedIdMask = InfoIndex::maskForBits(packedIdBits);
             totalValueNum = infoMetadata.idCount;
             if (lazyInfo) {
-                fetchWordBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                fetch.words = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
                                                                          FETCH_WINDOW_WORDS,
                                                                          prefetch);
             } else {
                 const size_t wordBufferSize = std::max<size_t>(1, readBufferSize / 2);
-                packedInfoBuffer = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
+                eagerInfo.packed = std::make_unique<ReadBuffer<uint64_t>>(infoFileName,
                                                                           wordBufferSize,
                                                                           prefetch);
-                packedLane = packedValuesPerWord;
+                eagerInfo.lane = packedValuesPerWord;
             }
         } else {
             totalValueNum = FileUtil::getFileSize(infoFileName) / sizeof(TaxID);
             if (lazyInfo) {
-                fetchPlainBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                fetch.plain = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
                                                                       FETCH_WINDOW_IDS,
                                                                       prefetch);
             } else {
-                plainInfoBuffer = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
+                eagerInfo.plain = std::make_unique<ReadBuffer<TaxID>>(infoFileName,
                                                                       readBufferSize,
                                                                       prefetch);
             }
@@ -920,22 +903,22 @@ public:
         valueBufferCompleted = false;
         if (diffIdxFormat == 2) {
             // Format 2 split offsets are byte positions into the LEB128 stream.
-            deltaByteBuffer->loadBufferAt(offset.diffIdxOffset);
+            fmt2.deltaBytes->loadBufferAt(offset.diffIdxOffset);
         } else {
-            deltaIdxBuffer.loadBufferAt(offset.diffIdxOffset);
+            fmt0.buf->loadBufferAt(offset.diffIdxOffset);
         }
         if (diffIdxFormat == 2) {
             // The bitmap resumes at the entry AFTER the anchor k-mer: its
             // remaining duplicates carry bit 1 and re-emit ADkmer.
             const size_t bitPos = offset.infoIdxOffset;
-            dupBitsBuffer->loadBufferAt(bitPos / 64);
-            if (bitPos % 64 != 0 && dupBitsBuffer->p < dupBitsBuffer->end) {
-                dupWord = *dupBitsBuffer->p++;
-                dupLane = (uint8_t)(bitPos % 64);
+            fmt2.dupBits->loadBufferAt(bitPos / 64);
+            if (bitPos % 64 != 0 && fmt2.dupBits->p < fmt2.dupBits->end) {
+                fmt2.dupWord = *fmt2.dupBits->p++;
+                fmt2.dupLane = (uint8_t)(bitPos % 64);
             } else {
-                dupLane = 64; // next read loads a fresh word
+                fmt2.dupLane = 64; // next read loads a fresh word
             }
-            dedupEntriesRead = bitPos;
+            fmt2.entriesRead = bitPos;
         }
         const size_t infoOffset = offset.infoIdxOffset - (offset.ADkmer != 0);
         if (lazyInfo) {
@@ -962,7 +945,7 @@ public:
             // once at seek time, then stream IDs from the chosen word/lane.
             loadPackedInfoAt(infoOffset);
         } else {
-            plainInfoBuffer->loadBufferAt(infoOffset);
+            eagerInfo.plain->loadBufferAt(infoOffset);
         }
         if (hasPos) {
             // Positions are 1:1 with info entries, so the same logical offset applies.
@@ -979,7 +962,7 @@ public:
                 readNextPackedId(taxId);
                 valueBuffer[0].tInfo.taxId = static_cast<TaxID>(taxId);
             } else {
-                valueBuffer[0].tInfo.taxId = *plainInfoBuffer->p++;
+                valueBuffer[0].tInfo.taxId = *eagerInfo.plain->p++;
             }
             if (hasPos) {
                 valueBuffer[0].tInfo.pos = *posBuffer.p++;
@@ -997,64 +980,64 @@ public:
     void fetchInfos(size_t startOrdinal, size_t n, uint32_t *out) {
         CpuPhaseTimer timer(&tlsFetchNanos);
         if (infoIsPacked) {
-            if (startOrdinal != fetchCursorOrdinal) {
+            if (startOrdinal != fetch.cursorOrdinal) {
                 const size_t wordOffset = startOrdinal / packedValuesPerWord;
                 const uint8_t targetLane = startOrdinal % packedValuesPerWord;
-                const size_t bufWords = fetchWordBuffer->end - fetchWordBuffer->start;
-                if (fetchBufStartElem != SIZE_MAX
-                    && wordOffset >= fetchBufStartElem
-                    && wordOffset < fetchBufStartElem + bufWords) {
+                const size_t bufWords = fetch.words->end - fetch.words->start;
+                if (fetch.bufStartElem != SIZE_MAX
+                    && wordOffset >= fetch.bufStartElem
+                    && wordOffset < fetch.bufStartElem + bufWords) {
                     // Target is already buffered: reposition without a syscall.
-                    fetchWordBuffer->p = fetchWordBuffer->start + (wordOffset - fetchBufStartElem);
+                    fetch.words->p = fetch.words->start + (wordOffset - fetch.bufStartElem);
                 } else {
                     // Cold seek: read only a small chunk; a dense region keeps
                     // extending via sequential refills below.
                     const size_t lastWord = (startOrdinal + n - 1) / packedValuesPerWord;
                     const size_t wordsNeeded = lastWord - wordOffset + 1;
-                    fetchWordBuffer->loadBufferAt(wordOffset,
+                    fetch.words->loadBufferAt(wordOffset,
                                                   std::max(wordsNeeded, FETCH_SEEK_READ));
-                    fetchBufStartElem = wordOffset;
+                    fetch.bufStartElem = wordOffset;
                 }
-                fetchLane = packedValuesPerWord; // force a word load
+                fetch.lane = packedValuesPerWord; // force a word load
                 if (targetLane != 0) {
-                    fetchWord = *fetchWordBuffer->p++;
-                    fetchLane = targetLane;
+                    fetch.word = *fetch.words->p++;
+                    fetch.lane = targetLane;
                 }
             }
             for (size_t k = 0; k < n; ++k) {
-                if (fetchLane >= packedValuesPerWord) {
-                    if (unlikely(fetchWordBuffer->p >= fetchWordBuffer->end)) {
-                        fetchBufStartElem += fetchWordBuffer->end - fetchWordBuffer->start;
-                        fetchWordBuffer->loadBuffer();
+                if (fetch.lane >= packedValuesPerWord) {
+                    if (unlikely(fetch.words->p >= fetch.words->end)) {
+                        fetch.bufStartElem += fetch.words->end - fetch.words->start;
+                        fetch.words->loadBuffer();
                     }
-                    fetchWord = *fetchWordBuffer->p++;
-                    fetchLane = 0;
+                    fetch.word = *fetch.words->p++;
+                    fetch.lane = 0;
                 }
                 out[k] = static_cast<uint32_t>(
-                    (fetchWord >> (fetchLane * packedIdBits)) & packedIdMask);
-                ++fetchLane;
+                    (fetch.word >> (fetch.lane * packedIdBits)) & packedIdMask);
+                ++fetch.lane;
             }
         } else {
-            if (startOrdinal != fetchCursorOrdinal) {
-                const size_t bufIds = fetchPlainBuffer->end - fetchPlainBuffer->start;
-                if (fetchBufStartElem != SIZE_MAX
-                    && startOrdinal >= fetchBufStartElem
-                    && startOrdinal < fetchBufStartElem + bufIds) {
-                    fetchPlainBuffer->p = fetchPlainBuffer->start + (startOrdinal - fetchBufStartElem);
+            if (startOrdinal != fetch.cursorOrdinal) {
+                const size_t bufIds = fetch.plain->end - fetch.plain->start;
+                if (fetch.bufStartElem != SIZE_MAX
+                    && startOrdinal >= fetch.bufStartElem
+                    && startOrdinal < fetch.bufStartElem + bufIds) {
+                    fetch.plain->p = fetch.plain->start + (startOrdinal - fetch.bufStartElem);
                 } else {
-                    fetchPlainBuffer->loadBufferAt(startOrdinal, std::max(n, FETCH_SEEK_READ));
-                    fetchBufStartElem = startOrdinal;
+                    fetch.plain->loadBufferAt(startOrdinal, std::max(n, FETCH_SEEK_READ));
+                    fetch.bufStartElem = startOrdinal;
                 }
             }
             for (size_t k = 0; k < n; ++k) {
-                if (unlikely(fetchPlainBuffer->p >= fetchPlainBuffer->end)) {
-                    fetchBufStartElem += fetchPlainBuffer->end - fetchPlainBuffer->start;
-                    fetchPlainBuffer->loadBuffer();
+                if (unlikely(fetch.plain->p >= fetch.plain->end)) {
+                    fetch.bufStartElem += fetch.plain->end - fetch.plain->start;
+                    fetch.plain->loadBuffer();
                 }
-                out[k] = static_cast<uint32_t>(*fetchPlainBuffer->p++);
+                out[k] = static_cast<uint32_t>(*fetch.plain->p++);
             }
         }
-        fetchCursorOrdinal = startOrdinal + n;
+        fetch.cursorOrdinal = startOrdinal + n;
     }
 
     // Lazy mode: read n positions starting at startOrdinal. Positions are
@@ -1064,26 +1047,26 @@ public:
     // mode).
     void fetchPoss(size_t startOrdinal, size_t n, uint16_t *out) {
         CpuPhaseTimer timer(&tlsFetchNanos);
-        if (startOrdinal != fetchPosCursorOrdinal) {
+        if (startOrdinal != fetch.posCursorOrdinal) {
             const size_t bufElems = posBuffer.end - posBuffer.start;
-            if (fetchPosBufStartElem != SIZE_MAX
-                && startOrdinal >= fetchPosBufStartElem
-                && startOrdinal < fetchPosBufStartElem + bufElems) {
+            if (fetch.posBufStartElem != SIZE_MAX
+                && startOrdinal >= fetch.posBufStartElem
+                && startOrdinal < fetch.posBufStartElem + bufElems) {
                 // Target is already buffered: reposition without a syscall.
-                posBuffer.p = posBuffer.start + (startOrdinal - fetchPosBufStartElem);
+                posBuffer.p = posBuffer.start + (startOrdinal - fetch.posBufStartElem);
             } else {
                 posBuffer.loadBufferAt(startOrdinal, std::max(n, FETCH_SEEK_READ));
-                fetchPosBufStartElem = startOrdinal;
+                fetch.posBufStartElem = startOrdinal;
             }
         }
         for (size_t k = 0; k < n; ++k) {
             if (unlikely(posBuffer.p >= posBuffer.end)) {
-                fetchPosBufStartElem += posBuffer.end - posBuffer.start;
+                fetch.posBufStartElem += posBuffer.end - posBuffer.start;
                 posBuffer.loadBuffer();
             }
             out[k] = *posBuffer.p++;
         }
-        fetchPosCursorOrdinal = startOrdinal + n;
+        fetch.posCursorOrdinal = startOrdinal + n;
     }
 
     Kmer  * getValueBuffer() {

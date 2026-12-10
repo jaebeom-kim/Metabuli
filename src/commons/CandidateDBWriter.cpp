@@ -9,8 +9,7 @@ constexpr uint32_t CANDIDATE_RECORD_MAGIC = 0x444e4143; // CAND
 // v3: adds the --seq-mode the candidates were generated with (0 = unknown),
 //     so classify-candidates can apply the matching subspecies threshold.
 // v4: adds the per-candidate covered span (query length under the combined
-//     match paths; 0 = unknown), enabling span-normalized scores on long reads.
-constexpr uint32_t CANDIDATE_RECORD_VERSION = 4;
+constexpr uint32_t CANDIDATE_RECORD_VERSION = 5;
 
 template <typename T>
 void appendPod(std::string &buffer, const T &value) {
@@ -104,7 +103,6 @@ void CandidateDBWriter::serializeQuery(const Query &query, uint32_t seqMode, std
         appendPod(buffer, candidate.idScore);
         appendPod(buffer, candidate.subScore);
         appendPod(buffer, candidate.logE);
-        appendPod(buffer, candidate.coveredSpan);
 
         const uint32_t taxCountSize = static_cast<uint32_t>(candidate.taxCnt.size());
         appendPod(buffer, taxCountSize);

@@ -11,8 +11,7 @@ constexpr uint32_t CANDIDATE_RECORD_MAGIC = 0x444e4143; // CAND
 // v3: adds the --seq-mode the candidates were generated with (0 = unknown),
 //     so classify-candidates can apply the matching subspecies threshold.
 // v4: adds the per-candidate covered span (query length under the combined
-//     match paths; 0 = unknown), enabling span-normalized scores on long reads.
-constexpr uint32_t CANDIDATE_RECORD_VERSION = 4;
+constexpr uint32_t CANDIDATE_RECORD_VERSION = 5;
 
 template <typename T>
 bool readPod(const char *data, size_t dataSize, size_t &offset, T &value) {
@@ -146,9 +145,12 @@ bool CandidateDBReader::deserializeEntry(
             return false;
         }
 
-        // v4+ stores the covered span; older records leave it 0 (unknown).
-        if (version >= 4 && !readPod(data, dataSize, offset, candidate.coveredSpan)) {
-            return false;
+        // v4 stored a covered span; it was dropped in v5, so skip it here.
+        if (version == 4) {
+            uint32_t legacyCoveredSpan = 0;
+            if (!readPod(data, dataSize, offset, legacyCoveredSpan)) {
+                return false;
+            }
         }
 
         if (!readPod(data, dataSize, offset, taxCountSize)) {
