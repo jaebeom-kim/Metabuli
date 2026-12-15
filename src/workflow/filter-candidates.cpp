@@ -6,6 +6,7 @@
 #include "CandidateDBReader.h"
 #include "CandidateDBWriter.h"
 #include "DBReader.h"
+#include "TaxonomyWrapper.h"
 
 #include <algorithm>
 #include <atomic>
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -55,6 +57,9 @@ constexpr uint64_t UNIQ_EVENNESS_MIN_READS = 10;
 // window deficit is also statistically significant, so species with very few
 // reads (e.g. a single read: log10P = 0) can never be condemned by breadth.
 constexpr double BREADTH_LOG10P_GUARD = -4.0;
+// Genus-relative uniqueness gate: a genus is only judged when its best species
+// holds at least this many unique-top reads (the ratio is noise below that).
+constexpr uint64_t GENUS_ANCHOR_MIN_UNIQ = 50;
 
 // Number of distinct species in a read's tie set: the top candidate plus any
 // candidate within its tie margin. Mirrors chooseBestTaxonFromCandidates
@@ -119,12 +124,14 @@ class SpeciesFilter {
 public:
     SpeciesFilter(CandidateDBReader &reader,
                   const std::unordered_map<TaxID, uint64_t> &sp2genomeSize,
-                  const LocalParameters &par)
+                  const LocalParameters &par,
+                  const TaxonomyWrapper *taxonomy = nullptr)
         : reader(reader), entryCount(reader.size()), par(par),
           useEvalue(par.maxEValue > 0),
           logMaxE(useEvalue ? static_cast<float>(std::log(par.maxEValue)) : 0.0f),
           tieCap(par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit)) {
         loadHits(sp2genomeSize);
+        buildGenusMap(taxonomy);
     }
 
     std::unordered_set<TaxID> run() {
@@ -149,6 +156,12 @@ public:
             }
             if (par.minUniqAdjEvenness > 0.0f && applyUniqEvennessGate()) {
                 ++uniqEvennessRounds;
+                continue;
+            }
+            // Phase 3: genus-relative uniqueness, judged when everything else
+            // has converged (unique sets are at their fullest).
+            if (par.minGenusUniqRatio > 0.0f && applyGenusUniqGate()) {
+                ++genusUniqRounds;
                 continue;
             }
             break;
@@ -586,6 +599,76 @@ private:
         return removedAny;
     }
 
+    // Dense species index -> genus TaxID (0 = no genus rank; exempt from the
+    // genus gate). Resolved once; only needed when the genus gate is active.
+    void buildGenusMap(const TaxonomyWrapper *taxonomy) {
+        if (taxonomy == nullptr || par.minGenusUniqRatio <= 0.0f) {
+            return;
+        }
+        spGenus.assign(spTaxId.size(), 0);
+        for (size_t s = 0; s < spTaxId.size(); ++s) {
+            const TaxID g = taxonomy->getTaxIdAtRank(spTaxId[s], "genus");
+            if (g == 0) {
+                continue;
+            }
+            // getTaxIdAtRank returns the first ancestor at or ABOVE the genus
+            // rank; accept it only when it is exactly a genus, so lineages
+            // without one (common for viruses) are exempt instead of being
+            // grouped at family or higher.
+            const TaxonNode *node = taxonomy->taxonNode(g, false);
+            if (node != nullptr
+                && std::string(taxonomy->getString(node->rankIdx)) == "genus") {
+                spGenus[s] = g;
+            }
+        }
+    }
+
+    // Phase-3 gate: genus-relative uniqueness. A reference-vs-strain shadow of
+    // a dominant relative collects genome-wide sole-top reads (wherever its
+    // reference is locally closer to the sample's strain than the real
+    // species' reference), so it passes every absolute gate -- but its unique
+    // mass stays a small fraction of the genus' best. Remove a species whose
+    // unique-top count is below --min-genus-uniq-ratio x the genus maximum.
+    // The genus' best species (and ties for it) is never removed; genera whose
+    // best holds < GENUS_ANCHOR_MIN_UNIQ unique reads are skipped; species
+    // with < --uniq-gate-min-reads credited reads are exempt like in the other
+    // relative gates; species without a genus are exempt.
+    bool applyGenusUniqGate() {
+        if (spGenus.empty()) {
+            return false;
+        }
+        std::unordered_map<TaxID, uint64_t> genusMax;
+        for (uint32_t s = 0; s < speciesCount(); ++s) {
+            if (!alive[s] || spGenus[s] == 0) {
+                continue;
+            }
+            uint64_t &m = genusMax[spGenus[s]];
+            m = std::max(m, acc.uniqueCnt[s]);
+        }
+        const uint64_t minReads = static_cast<uint64_t>(std::max(par.uniqGateMinReads, 0));
+        bool removedAny = false;
+        for (uint32_t s = 0; s < speciesCount(); ++s) {
+            if (!alive[s] || spGenus[s] == 0) {
+                continue;
+            }
+            const uint64_t mx = genusMax[spGenus[s]];
+            if (mx < GENUS_ANCHOR_MIN_UNIQ || acc.uniqueCnt[s] == mx) {
+                continue;
+            }
+            const uint64_t cAll = tieCap > 0 ? acc.tieAwareCnt[s] : acc.creditCnt[s];
+            if (cAll < minReads) {
+                continue;
+            }
+            if (static_cast<double>(acc.uniqueCnt[s])
+                    < static_cast<double>(par.minGenusUniqRatio) * static_cast<double>(mx)) {
+                alive[s] = 0;
+                ++removed.genusUniq;
+                removedAny = true;
+            }
+        }
+        return removedAny;
+    }
+
     // Outer gate: adjusted evenness of unique-top reads. Full k-mer positions
     // are not retained in RAM, so re-read the DB on the current survivors: for
     // each read whose tie set is exactly one surviving species, accumulate the
@@ -808,6 +891,9 @@ private:
         if (par.minUniqAdjEvenness > 0.0f) {
             std::cout << "Uniq-evenness rounds   : " << uniqEvennessRounds << std::endl;
         }
+        if (par.minGenusUniqRatio > 0.0f) {
+            std::cout << "Genus-uniq rounds      : " << genusUniqRounds << std::endl;
+        }
         std::cout << "Species removed (score)     : " << removed.score << std::endl;
         std::cout << "Species removed (count)     : " << removed.count << std::endl;
         std::cout << "Species removed (uniqueness): " << removed.uniqueRatio << std::endl;
@@ -819,6 +905,7 @@ private:
         std::cout << "Species removed (no reads)  : " << removed.noReads << std::endl;
         std::cout << "Species removed (breadth)   : " << removed.breadth << std::endl;
         std::cout << "Species removed (evenness)  : " << removed.evenness << std::endl;
+        std::cout << "Species removed (genus-uniq): " << removed.genusUniq << std::endl;
 
         std::vector<uint32_t> survivors;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
@@ -868,6 +955,7 @@ private:
     // Species tables (dense index <-> TaxID).
     std::unordered_map<TaxID, uint32_t> spIndex;
     std::vector<TaxID> spTaxId;
+    std::vector<TaxID> spGenus;         // genus TaxID per species, empty when gate off
     std::vector<uint64_t> spGenomeSize; // 0 = unknown
     std::vector<int> spWindowCnt;       // genomeWindowCount, 0 = unknown
     std::vector<uint8_t> alive;
@@ -883,9 +971,11 @@ private:
         size_t noReads = 0, score = 0, count = 0, uniqueRatio = 0, uniqueTop = 0;
         size_t uniqueAvg = 0, lociFrac = 0, uniqueBreadth = 0;
         size_t breadth = 0, uniqEvenness = 0, evenness = 0;
+        size_t genusUniq = 0;
     } removed;
     size_t creditedRounds = 0, coverageRounds = 0;      // phase 1
     size_t uniquenessRounds = 0, uniqEvennessRounds = 0; // phase 2
+    size_t genusUniqRounds = 0;                          // phase 3
 };
 
 } // namespace
@@ -964,8 +1054,13 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 
     // --- Decide which species to keep ---
     const std::unordered_map<TaxID, uint64_t> sp2genomeSize = loadSpeciesGenomeSizes(dbDir);
+    // The genus-relative gate needs species -> genus; load the taxonomy only then.
+    std::unique_ptr<TaxonomyWrapper> taxonomy;
+    if (par.minGenusUniqRatio > 0.0f) {
+        taxonomy.reset(loadTaxonomy(dbDir, par.taxonomyPath));
+    }
     const std::unordered_set<TaxID> keptSpecies =
-        SpeciesFilter(reader, sp2genomeSize, par).run();
+        SpeciesFilter(reader, sp2genomeSize, par, taxonomy.get()).run();
 
     // --- Pass 2: write the filtered candidate DB ---
     CandidateDBWriter writer(outputDb, static_cast<unsigned int>(threadCount), 0);

@@ -130,6 +130,8 @@ public:
     PARAMETER(MIN_UNIQUE_TOP)
     PARAMETER(MIN_UNIQUE_AVG_SCORE)
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
+    PARAMETER(MIN_GENUS_UNIQ_RATIO)
+    PARAMETER(MULTI_BREADTH)
     PARAMETER(MAX_TIE_CREDIT)
     PARAMETER(MIN_LOCI_FRAC)
     PARAMETER(MIN_UNIQ_ADJ_EVENNESS)
@@ -290,6 +292,8 @@ public:
     int minUniqueTop;      // filter-candidates: min unique-top (sole winner) reads to keep a species (0 = disabled)
     float minUniqueAvgScore; // filter-candidates: min mean idScore of unique-top reads (anchor quality; 0 = disabled; species with no unique reads are not evaluable)
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
+    float minGenusUniqRatio;     // filter-candidates: remove a species whose unique-top reads are below this fraction of its genus' best (0 = disabled)
+    int multiBreadth;            // inspect-candidates: add breadth columns at 512/1024/2048 windows (0 = off)
     int maxTieCredit;      // filter/inspect-candidates: reads tied across more than this many species credit no per-species metrics (conserved-region reads; 0 = disabled)
     float minLociFrac;     // filter-candidates: min fraction of credited reads carrying a genome position; ~0 means every match sits in non-representative strain content (DB-contamination signal). Auto-disabled when the DB stores no positions. 0 = disabled
     float minUniqAdjEvenness;    // filter-candidates: min adjusted evenness over unique-top reads' k-mer positions (outer gate, re-reads the DB; >=10 unique positioned reads only; 0 = disabled)

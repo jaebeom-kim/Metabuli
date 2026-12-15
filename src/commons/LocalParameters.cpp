@@ -440,6 +440,20 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &minUniqueBreadthRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        MIN_GENUS_UNIQ_RATIO(MIN_GENUS_UNIQ_RATIO_ID,
+                "--min-genus-uniq-ratio",
+                "Remove a species whose unique-top reads are below this fraction of its genus' best (0 = off)",
+                "filter-candidates: genus-relative uniqueness gate. A reference-vs-strain shadow of a dominant relative keeps genome-wide sole-top reads and passes the absolute gates, but holds far less unique mass than the real species. After the other gates converge, a species whose unique-top read count is below this fraction of the maximum within its genus is removed. The genus' best species is never removed, genera whose best has < 50 unique reads are skipped, and species without a genus rank are exempt. 0 disables.",
+                typeid(float),
+                (void *) &minGenusUniqRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        MULTI_BREADTH(MULTI_BREADTH_ID,
+                "--multi-breadth",
+                "inspect-candidates: add breadth ratio/log10P columns at 512/1024/2048 windows (0 = off)",
+                "inspect-candidates: in addition to the 256-window breadth columns, report occupied windows, breadth ratio, and log10P at 512, 1024, and 2048 windows (same one-locus-per-read loci, same occupancy model). Finer windows keep their contrast only for deeply sampled species (saturation needs reads >> windows); comparing scales shows where each species leaves the saturated regime. 0 disables.",
+                typeid(int),
+                (void *) &multiBreadth,
+                "^[0-1]$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
                 "--max-tie-set",
                 "Max. num. of tied top hits; reads above this credit no reads/avgScore.",
@@ -484,8 +498,8 @@ LocalParameters::LocalParameters() :
                 "^[0-1]$"),
         MACRO_STRONG_COV(MACRO_STRONG_COV_ID,
                 "--macro-strong-cov",
-                "inspect-candidates: strong-read score threshold for stratified occupancy (0 disables)",
-                "inspect-candidates: idScore threshold above which a credited read counts as strong. >0 adds the genome-window occupancy of strong reads and its comparison to the all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong reads collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
+                "inspect-candidates: strong-match score threshold for stratified occupancy (0 disables)",
+                "inspect-candidates: idScore threshold above which a candidate counts as a strong match, regardless of tie-set membership (below-tie candidates included). >0 adds the genome-window occupancy of strong matches and its comparison to the top/tie all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong matches collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
                 typeid(float),
                 (void *) &inspectMacroStrongCov,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -968,6 +982,8 @@ LocalParameters::LocalParameters() :
     minLociFrac = 0.0f;
     minUniqAdjEvenness = 0.0f;
     minUniqueBreadthRatio = 0.0f;
+    minGenusUniqRatio = 0.0f;
+    multiBreadth = 0;
     expTieBreak = 0;
     // Superkingdom taxonomy id
     bacteriaTaxId = 2;
@@ -1214,6 +1230,8 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQUE_AVG_SCORE);
     filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);    
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
+    filterCandidates.push_back(&MIN_GENUS_UNIQ_RATIO);
+    filterCandidates.push_back(&TAXONOMY_PATH);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     
 
@@ -1239,6 +1257,7 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&TIE_RATIO);
     inspectCandidates.push_back(&MACRO_COV);
     inspectCandidates.push_back(&MACRO_STRONG_COV);
+    inspectCandidates.push_back(&MULTI_BREADTH);
     inspectCandidates.push_back(&UNIFIED_SCORE);
     inspectCandidates.push_back(&UNIQUE_BREADTH);
     inspectCandidates.push_back(&ADJ_EVENNESS);

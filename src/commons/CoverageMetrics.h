@@ -37,6 +37,15 @@ CovMetric computeCoverageMetric(
 // Number of macro windows (<= 256) the genome's position bins are grouped into.
 int genomeWindowCount(uint64_t genomeSize);
 
+// Same, for an arbitrary split of the 65536-bin position space into up to
+// maxWindows windows (genomeWindowCount(g) == genomeWindowCount(g, 256)).
+inline int genomeWindowCount(uint64_t genomeSize, int maxWindows) {
+    const double effectiveBins = std::min(65535.0, static_cast<double>(genomeSize));
+    const double perWindow = 65536.0 / static_cast<double>(maxWindows);
+    const double windows = std::ceil(effectiveBins / perWindow);
+    return static_cast<int>(std::min(windows, static_cast<double>(maxWindows)));
+}
+
 // One representative genome locus for a read's candidate: the median of its
 // (sorted, deduplicated) k-mer position bins, ignoring 0 ("no position").
 // Returns 0 when the candidate carries no position information.

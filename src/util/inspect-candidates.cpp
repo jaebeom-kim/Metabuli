@@ -42,8 +42,9 @@
 //                    E = W(1-(1-1/W)^n), and log10 of the uniform-placement
 //                    tail bound P(<= k windows) <= C(W,k) * (k/W)^n.
 //                    Needs a --kmer-pos DB and genome sizes.
-//   --macro-strong-cov <thr> : same occupancy restricted to strong reads
-//                    (idScore >= thr) plus strongVsAll = strongRatio / ratio. A true
+//   --macro-strong-cov <thr> : occupancy of strong matches (ANY candidate with
+//                    idScore >= thr, tie-set membership ignored) plus
+//                    strongVsAll = strongRatio / ratio. A true
 //                    species keeps strongVsAll near 1; a relative of a
 //                    database-absent organism keeps broad weak coverage while
 //                    its strong reads collapse into shared regions
@@ -90,6 +91,7 @@ struct SpeciesMetrics {
     std::bitset<256> uniqueWindows;  // distinct windows their loci occupy
     uint32_t strongLociReads = 0;    // strong credited reads with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
+    std::bitset<2048> fineWindows;   // locus >> 5; folded for the 512/1024/2048-window breadth
     std::vector<uint8_t> bins;       // full k-mer position histogram (unified score / adj evenness; lazily sized)
     uint64_t binReads = 0;           // credited reads contributing to bins
     uint64_t binReadLen = 0;         // their summed query length
@@ -135,6 +137,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     // opt-in: it only makes sense with an explicit threshold).
     const float strongThreshold = par.inspectMacroStrongCov;
     const bool doStrongCov = strongThreshold > 0.0f;
+    const bool doMultiBreadth = par.multiBreadth != 0; // opt-in, like strong
     const int trimBreadth = par.trimBreadth; // hottest windows to trim (0 = off)
     const bool doTrimBreadth = trimBreadth > 0;
     const bool doUniqueBreadth = par.uniqueBreadth != 0;
@@ -146,7 +149,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                         && !doUniqueBreadth;
     // The strong/all comparison needs the all-read occupancy as its baseline.
     const bool doMacroCov = noFlag || par.inspectMacroCov != 0 || doStrongCov || doTrimBreadth
-                            || doUniqueBreadth;
+                            || doUniqueBreadth || doMultiBreadth;
     const bool doAvgScore = noFlag || par.inspectAvgScore != 0;
     const bool doUniqueRatio = noFlag || par.inspectUniqueRatio != 0;
     const bool doUnifiedScore = noFlag || par.inspectUnifiedScore != 0;
@@ -242,21 +245,38 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 if (locus != 0) {
                     st.lociReads += 1;
                     st.windows.set(locus >> 8);
+                    if (doMultiBreadth) {
+                        st.fineWindows.set(locus >> 5);
+                    }
                     if (doTrimBreadth) {
                         if (st.windowReads.empty()) {
                             st.windowReads.resize(256, 0);
                         }
                         st.windowReads[locus >> 8] += 1;
                     }
-                    if (doStrongCov) {
-                        if (cand.idScore >= strongThreshold) {
-                            st.strongLociReads += 1;
-                            st.strongWindows.set(locus >> 8);
-                        }
-                    }
                 }
             }
         };
+
+        // Strong stratification counts ANY candidate at or above the
+        // threshold, tie-set membership ignored: it measures where the
+        // species itself matches strongly, even on reads where it is
+        // outranked. The all-read baseline (`ratio`) stays top/tie, so
+        // strongVsAll compares the species' own strong-match coverage
+        // against the coverage of the reads it actually wins or ties.
+        if (doStrongCov) {
+            for (const SpeciesCandidate &cand : entry.candidates) {
+                if (cand.idScore < strongThreshold) {
+                    break; // candidates are best-first
+                }
+                const uint16_t locus = coverageLocus(cand.kmerPositions);
+                if (locus != 0) {
+                    SpeciesMetrics &st = stats[cand.speciesId];
+                    st.strongLociReads += 1;
+                    st.strongWindows.set(locus >> 8);
+                }
+            }
+        }
 
         // Tie-capped read: credits no reads/avgScore (anti-inflation), but
         // still counts in the uniqueness denominator (tieAwareReads) and in
@@ -310,6 +330,11 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio\tuniqueAvgScore";
     if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
+    if (doMultiBreadth) {
+        for (const int scale : {512, 1024, 2048}) {
+            out << "\twindows" << scale << "\tratio" << scale << "\tlog10P" << scale;
+        }
+    }
     if (doUnifiedScore) out << "\tunifiedScore";
     if (doTrimBreadth) out << "\thotFrac\ttrimmedRatio\ttrimmedLog10P";
     if (doUniqueBreadth) out << "\tuniqLociReads\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
@@ -388,6 +413,32 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                         out << '\t' << strongRatio / allRatio;
                     } else {
                         out << "\t-";
+                    }
+                }
+            }
+            if (doMultiBreadth) {
+                // Same loci and occupancy model as the 256-window columns,
+                // only the window grid is finer (fold the 2048-bit bitmap).
+                if (!evaluable) {
+                    for (int rep = 0; rep < 9; ++rep) out << "\t-";
+                } else {
+                    std::bitset<1024> w1024;
+                    std::bitset<512> w512;
+                    for (size_t i = 0; i < 2048; ++i) {
+                        if (st.fineWindows[i]) {
+                            w1024.set(i >> 1);
+                            w512.set(i >> 2);
+                        }
+                    }
+                    const int ks[3] = {static_cast<int>(w512.count()),
+                                       static_cast<int>(w1024.count()),
+                                       static_cast<int>(st.fineWindows.count())};
+                    const int scales[3] = {512, 1024, 2048};
+                    for (int sc = 0; sc < 3; ++sc) {
+                        const int windowCnt = genomeWindowCount(gsIt->second, scales[sc]);
+                        out << '\t' << ks[sc]
+                            << '\t' << breadthRatio(windowCnt, ks[sc], n)
+                            << '\t' << (windowCnt >= 2 ? breadthLog10P(windowCnt, ks[sc], n) : 0.0);
                     }
                 }
             }
