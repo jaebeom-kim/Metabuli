@@ -393,8 +393,8 @@ LocalParameters::LocalParameters() :
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_ADJ_EVENNESS(MIN_ADJ_EVENNESS_ID,
                 "--min-adj-evenness",
-                "Min. adjusted evenness of genome coverage",
-                "filter-candidates: remove a species whose credited reads' (top hit + within-margin ties per read) genome coverage has adjusted evenness below this; needs k-mer positions and genome sizes. 0 disables.",
+                "Min. window evenness of credited reads (Pielou, one locus per read)",
+                "filter-candidates: remove a species whose credited reads (top hit + within-margin ties per read, tie-capped included) are spread unevenly across its occupied genome windows: Pielou evenness H/log2(occupied windows) of the one-locus-per-read window counts below this. Rescued when the hot-trimmed evenness clears --trim-rescue, skipped under the uniq-gap immunity. Needs k-mer positions and genome sizes. 0 disables.",
                 typeid(float),
                 (void *) &minAdjEvenness,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -475,6 +475,27 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &inspectGenusUniqRatio,
                 "^[0-1]$"),
+        TRIM_RESCUE(TRIM_RESCUE_ID,
+                "--trim-rescue",
+                "filter-candidates: cancel a distribution-gate removal when the hot-trimmed metric is at least this (0 = no rescue)",
+                "filter-candidates: defender threshold for the breadth/evenness gates. Each gate's removal is cancelled when the corresponding hot-window-trimmed metric (trim fraction = --trim-breadth) is at least this value: hits pulled from relatives pile into a few hot windows, so a genuine species' residue turns uniform after trimming, while a shadow confined to divergence islands stays low. 0 disables the rescue.",
+                typeid(float),
+                (void *) &trimRescue,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        UNIQ_SOLE_EXEMPT(UNIQ_SOLE_EXEMPT_ID,
+                "--uniq-sole-exempt",
+                "filter-candidates: skip distribution gates when >= this fraction of unique wins have no runner-up (0 = off)",
+                "filter-candidates: uniq-gap immunity, part 1. A species whose unique-top reads mostly have NO other stored candidate at all carries genuinely distinctive sequence; when that fraction is at least this value the species skips the breadth/evenness gates entirely. Needs a candidate DB that stores below-tie candidates. 0 disables.",
+                typeid(float),
+                (void *) &uniqSoleExempt,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        UNIQ_GAP_EXEMPT(UNIQ_GAP_EXEMPT_ID,
+                "--uniq-gap-exempt",
+                "filter-candidates: skip distribution gates when the median unique-win margin is at least this (0 = off)",
+                "filter-candidates: uniq-gap immunity, part 2. Over a species' unique-top reads that do have a runner-up, take the median of (winner idScore - best other candidate's idScore). A real species wins decisively (large margins); a reference-vs-strain shadow wins only by the local reference-distance difference (margins of a few percent). When the median margin is at least this value the species skips the breadth/evenness gates. Needs a candidate DB that stores below-tie candidates. 0 disables.",
+                typeid(float),
+                (void *) &uniqGapExempt,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
                 "--max-tie-set",
                 "Max. num. of tied top hits; reads above this credit no reads/avgScore.",
@@ -491,8 +512,8 @@ LocalParameters::LocalParameters() :
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MIN_UNIQ_ADJ_EVENNESS(MIN_UNIQ_ADJ_EVENNESS_ID,
                 "--min-uniq-adj-evenness",
-                "Min. adjusted evenness of genome coverage (using only unique-top reads)",
-                "Min. adjusted evenness of genome coverage (using only unique-top reads)",
+                "Min. window evenness of unique-top reads (Pielou, one locus per read)",
+                "filter-candidates: same window-evenness gate over unique-top reads only (reads the species wins as the sole candidate within the tie margin). Rescued when the hot-trimmed unique evenness clears --trim-rescue, skipped under the uniq-gap immunity. Needs k-mer positions and genome sizes. 0 disables.",
                 typeid(float),
                 (void *) &minUniqAdjEvenness,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
@@ -1008,6 +1029,9 @@ LocalParameters::LocalParameters() :
     windowRuns = 0;
     uniqGap = 0;
     inspectGenusUniqRatio = 0;
+    trimRescue = 0.0f;
+    uniqSoleExempt = 0.0f;
+    uniqGapExempt = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
     bacteriaTaxId = 2;
@@ -1255,6 +1279,10 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);    
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MIN_GENUS_UNIQ_RATIO);
+    filterCandidates.push_back(&TRIM_BREADTH);
+    filterCandidates.push_back(&TRIM_RESCUE);
+    filterCandidates.push_back(&UNIQ_SOLE_EXEMPT);
+    filterCandidates.push_back(&UNIQ_GAP_EXEMPT);
     filterCandidates.push_back(&TAXONOMY_PATH);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     

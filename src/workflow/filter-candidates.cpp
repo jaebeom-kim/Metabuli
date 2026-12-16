@@ -27,7 +27,6 @@
 
 namespace {
 
-constexpr size_t COVERAGE_BIN_COUNT = 65536;
 constexpr size_t MAX_REPORT_ROWS = 50;
 // idScore sums are accumulated in 32.32 fixed point: integer sums are
 // order-independent, so parallel crediting is bitwise deterministic for any
@@ -37,13 +36,6 @@ constexpr double SCORE_FX = 4294967296.0; // 2^32
 
 inline uint64_t scoreToFx(float s) {
     return static_cast<uint64_t>(static_cast<double>(s) * SCORE_FX);
-}
-
-inline void saturatingAddBins(uint8_t *dst, const uint8_t *src, size_t count) {
-    for (size_t i = 0; i < count; ++i) {
-        const unsigned sum = static_cast<unsigned>(dst[i]) + src[i];
-        dst[i] = sum > 255 ? 255 : static_cast<uint8_t>(sum);
-    }
 }
 
 inline double secondsSince(const std::chrono::steady_clock::time_point &t0) {
@@ -143,7 +135,8 @@ public:
                     ++creditedRounds;
                     continue;
                 }
-                if (par.minAdjEvenness > 0.0f && applyCoverageGate()) {
+                if ((par.minBreadthRatio > 0.0f || par.minAdjEvenness > 0.0f)
+                    && applyCreditedDistributionGates()) {
                     ++coverageRounds;
                     continue;
                 }
@@ -154,7 +147,8 @@ public:
                 ++uniquenessRounds;
                 continue;
             }
-            if (par.minUniqAdjEvenness > 0.0f && applyUniqEvennessGate()) {
+            if ((par.minUniqueBreadthRatio > 0.0f || par.minUniqAdjEvenness > 0.0f)
+                && applyUniqueDistributionGates()) {
                 ++uniqEvennessRounds;
                 continue;
             }
@@ -303,10 +297,6 @@ private:
         std::vector<uint64_t> uniqueCnt;     // reads where sp is the sole top (no tie)
         std::vector<uint64_t> uniqueScoreFx; // fixed-point idScore sum over sole-winner reads
         std::vector<uint64_t> lociCnt;       // credited reads whose hit carries a position
-        std::vector<uint32_t> uniqueLoci;            // positioned sole-winner reads (n)
-        std::vector<std::bitset<256>> uniqueWindows; // windows their loci occupy (k)
-        std::vector<uint32_t> creditedLoci;            // positioned credited reads (n)
-        std::vector<std::bitset<256>> creditedWindows; // windows their loci occupy (k)
 
         void reset(uint32_t S) {
             scoreFx.assign(S, 0);
@@ -315,10 +305,6 @@ private:
             uniqueCnt.assign(S, 0);
             uniqueScoreFx.assign(S, 0);
             lociCnt.assign(S, 0);
-            uniqueLoci.assign(S, 0);
-            uniqueWindows.assign(S, std::bitset<256>());
-            creditedLoci.assign(S, 0);
-            creditedWindows.assign(S, std::bitset<256>());
         }
 
         void mergeFrom(const CreditAccum &o) {
@@ -330,10 +316,6 @@ private:
                 uniqueCnt[s] += o.uniqueCnt[s];
                 uniqueScoreFx[s] += o.uniqueScoreFx[s];
                 lociCnt[s] += o.lociCnt[s];
-                uniqueLoci[s] += o.uniqueLoci[s];
-                uniqueWindows[s] |= o.uniqueWindows[s];
-                creditedLoci[s] += o.creditedLoci[s];
-                creditedWindows[s] |= o.creditedWindows[s];
             }
         }
     };
@@ -382,10 +364,6 @@ private:
                     continue;
                 }
                 a.tieAwareCnt[h->sp] += 1;
-                if (par.minBreadthRatio > 0.0f && h->locus != 0) {
-                    a.creditedLoci[h->sp] += 1;
-                    a.creditedWindows[h->sp].set(h->locus >> 8);
-                }
                 if (++counted == withinMargin) {
                     break;
                 }
@@ -405,10 +383,6 @@ private:
             }
             if (h->locus != 0) {
                 a.lociCnt[h->sp] += 1;
-                if (par.minBreadthRatio > 0.0f) {
-                    a.creditedLoci[h->sp] += 1;
-                    a.creditedWindows[h->sp].set(h->locus >> 8);
-                }
             }
             if (++credited == withinMargin) {
                 break;
@@ -421,10 +395,6 @@ private:
         if (withinMargin == 1) {
             a.uniqueCnt[top->sp] += 1;
             a.uniqueScoreFx[top->sp] += scoreToFx(top->score);
-            if (par.minUniqueBreadthRatio > 0.0f && top->locus != 0) {
-                a.uniqueLoci[top->sp] += 1;
-                a.uniqueWindows[top->sp].set(top->locus >> 8);
-            }
         }
     }
 
@@ -512,23 +482,6 @@ private:
                 removedAny = true;
                 continue;
             }
-            // Credited breadth (noise gate): contamination-/shared-region-type
-            // species pile their reads into a few genome regions regardless of
-            // score; a species with a biological signal (true or relative)
-            // spreads over the genome. One locus per credited read.
-            if (par.minBreadthRatio > 0.0f) {
-                const double ratio = breadthRatio(
-                    spWindowCnt[s], static_cast<int>(acc.creditedWindows[s].count()), acc.creditedLoci[s]);
-                if (ratio >= 0.0 && ratio < static_cast<double>(par.minBreadthRatio)
-                    && breadthLog10P(spWindowCnt[s],
-                                     static_cast<int>(acc.creditedWindows[s].count()),
-                                     acc.creditedLoci[s]) < BREADTH_LOG10P_GUARD) {
-                    alive[s] = 0;
-                    ++removed.breadth;
-                    removedAny = true;
-                    continue;
-                }
-            }
         }
         return removedAny;
     }
@@ -578,23 +531,6 @@ private:
                 removedAny = true;
                 continue;
             }
-            // Unique-top breadth: does the species' exclusive evidence spread
-            // over its own genome? A shadow's unique reads pile into a few
-            // divergent regions. Species with no unique loci or no genome size
-            // are not evaluable here (the gates above decide them).
-            if (par.minUniqueBreadthRatio > 0.0f) {
-                const double ratio = breadthRatio(
-                    spWindowCnt[s], static_cast<int>(acc.uniqueWindows[s].count()), acc.uniqueLoci[s]);
-                if (ratio >= 0.0 && ratio < static_cast<double>(par.minUniqueBreadthRatio)
-                    && breadthLog10P(spWindowCnt[s],
-                                     static_cast<int>(acc.uniqueWindows[s].count()),
-                                     acc.uniqueLoci[s]) < BREADTH_LOG10P_GUARD) {
-                    alive[s] = 0;
-                    ++removed.uniqueBreadth;
-                    removedAny = true;
-                    continue;
-                }
-            }
         }
         return removedAny;
     }
@@ -637,6 +573,14 @@ private:
         if (spGenus.empty()) {
             return false;
         }
+        // The uniq-gap immunity shields rare-but-real co-members here too: a
+        // species at a few percent of its genus champion is numerically
+        // indistinguishable from a leak, but decisive/unopposed unique wins
+        // certify it is not one.
+        const bool immunityOn = par.uniqSoleExempt > 0.0f || par.uniqGapExempt > 0.0f;
+        if (immunityOn) {
+            collectDistributionStats();
+        }
         std::unordered_map<TaxID, uint64_t> genusMax;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
             if (!alive[s] || spGenus[s] == 0) {
@@ -659,6 +603,9 @@ private:
             if (cAll < minReads) {
                 continue;
             }
+            if (immunityOn && uniqGapImmune(s)) {
+                continue;
+            }
             if (static_cast<double>(acc.uniqueCnt[s])
                     < static_cast<double>(par.minGenusUniqRatio) * static_cast<double>(mx)) {
                 alive[s] = 0;
@@ -669,212 +616,244 @@ private:
         return removedAny;
     }
 
-    // Outer gate: adjusted evenness of unique-top reads. Full k-mer positions
-    // are not retained in RAM, so re-read the DB on the current survivors: for
-    // each read whose tie set is exactly one surviving species, accumulate the
-    // winner's positions and judge the evenness of that exclusive evidence.
-    bool applyUniqEvennessGate() {
+    // ---- Distribution gates: breadth/evenness axes on window counts -------
+    //
+    // Four axes, each a prosecutor/defender pair judged on one-locus-per-read
+    // window counts collected straight from the CSR (no DB re-read):
+    //   credited breadth : ratio             vs trimmedRatio
+    //   credited evenness: evenness2         vs trimmedEvenness
+    //   unique breadth   : uniqBreadthRatio  vs trimmedUniqRatio
+    //   unique evenness  : uniqEvenness2     vs trimmedUniqEvenness
+    // A species is condemned on an axis only when the prosecutor is below its
+    // threshold AND the hot-trimmed defender is below --trim-rescue. Hits
+    // pulled from relatives pile into a few conserved hot windows, so a
+    // genuine victim's residue turns uniform once those are trimmed
+    // (defender high -> rescued), while a shadow stays confined.
+    //
+    // Above all four axes sits the uniq-gap immunity (--uniq-sole-exempt /
+    // --uniq-gap-exempt): a species that wins its unique reads with no stored
+    // runner-up, or by a wide score margin, carries real distinctive sequence
+    // -- no distribution shape can fake that -- and skips these gates. A
+    // shadow's unique wins always have the source species a few percent
+    // behind, so it is never immune.
+    //
+    // Stats are shared atomic counters (relaxed adds commute), so the pass is
+    // parallel AND bitwise deterministic for any thread count.
+
+    static constexpr uint64_t EVENNESS_MIN_READS = 10;
+
+    void collectDistributionStats() {
         const auto t0 = std::chrono::steady_clock::now();
         const uint32_t S = speciesCount();
-        std::vector<std::vector<uint8_t>> bins(S);
-        std::vector<uint64_t> readCnt(S, 0);
-        std::vector<uint64_t> readLen(S, 0);
+        if (credWinReads.empty()) {
+            credWinReads = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 256);
+            uniqWinReads = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 256);
+            gapHist = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 101);
+            uniqSoleCnt = std::vector<std::atomic<uint64_t>>(S);
+            uniqTotCnt = std::vector<std::atomic<uint64_t>>(S);
+        }
+        for (auto &a : credWinReads) a.store(0, std::memory_order_relaxed);
+        for (auto &a : uniqWinReads) a.store(0, std::memory_order_relaxed);
+        for (auto &a : gapHist) a.store(0, std::memory_order_relaxed);
+        for (auto &a : uniqSoleCnt) a.store(0, std::memory_order_relaxed);
+        for (auto &a : uniqTotCnt) a.store(0, std::memory_order_relaxed);
 
-        // Parallel DB re-scan; per-thread lazy bins merged with saturating
-        // adds, which are order-independent (min(255, total)) -> deterministic.
 #ifdef OPENMP
-#pragma omp parallel
+#pragma omp parallel for schedule(dynamic, 4096)
 #endif
-        {
-            int threadIdx = 0;
-#ifdef OPENMP
-            threadIdx = omp_get_thread_num();
-#endif
-            std::vector<std::vector<uint8_t>> myBins(S);
-            std::vector<uint64_t> myCnt(S, 0);
-            std::vector<uint64_t> myLen(S, 0);
-            CandidateDBEntry entry;
-#ifdef OPENMP
-#pragma omp for schedule(dynamic, 1024)
-#endif
-            for (size_t i = 0; i < entryCount; ++i) {
-                if (!reader.getByIndex(i, entry, threadIdx)) {
-                    continue;
+        for (size_t i = 0; i < entryCount; ++i) {
+            const Hit *begin = hits.data() + readOffset[i];
+            const Hit *end = hits.data() + readOffset[i + 1];
+            // Top surviving hit and its tie-set size (same walk as creditOne).
+            const Hit *top = nullptr;
+            float tieThreshold = 0.0f;
+            size_t withinMargin = 0;
+            for (const Hit *h = begin; h < end; ++h) {
+                if (!alive[h->sp]) continue;
+                if (top == nullptr) {
+                    top = h;
+                    tieThreshold = h->score * tieMarginFactor(h->score, par.tieRatio);
+                } else if (h->score <= tieThreshold) {
+                    break;
                 }
-                // Top surviving candidate and its tie-set size.
-                const SpeciesCandidate *top = nullptr;
-                uint32_t topIdx = 0;
-                float tieThreshold = 0.0f;
-                size_t withinMargin = 0;
-                for (const SpeciesCandidate &candidate : entry.candidates) {
-                    const auto it = spIndex.find(candidate.speciesId);
-                    if (it == spIndex.end() || !alive[it->second] || !candidatePasses(candidate)) {
-                        continue;
-                    }
-                    if (top == nullptr) {
-                        top = &candidate;
-                        topIdx = it->second;
-                        tieThreshold = candidate.idScore
-                            * tieMarginFactor(candidate.idScore, par.tieRatio);
-                    } else if (candidate.idScore <= tieThreshold) {
-                        break;
-                    }
-                    ++withinMargin;
-                }
-                if (top == nullptr || withinMargin != 1 || top->kmerPositions.empty()) {
-                    continue; // not a positioned sole winner
-                }
-                if (myBins[topIdx].empty()) {
-                    myBins[topIdx].resize(COVERAGE_BIN_COUNT, 0);
-                }
-                for (const uint16_t pos : top->kmerPositions) {
-                    if (myBins[topIdx][pos] < 255) {
-                        myBins[topIdx][pos]++;
-                    }
-                }
-                myCnt[topIdx] += 1;
-                myLen[topIdx] += entry.queryLength;
+                ++withinMargin;
             }
-#ifdef OPENMP
-#pragma omp critical(uniq_evenness_merge)
-#endif
-            for (uint32_t s = 0; s < S; ++s) {
-                if (myBins[s].empty()) {
-                    continue;
+            if (withinMargin == 0) continue;
+            // Credited window counts: the whole tie set, capped reads
+            // INCLUDED (shape evidence cannot be inflated, only filled in).
+            size_t counted = 0;
+            for (const Hit *h = begin; h < end; ++h) {
+                if (!alive[h->sp]) continue;
+                if (h->locus != 0) {
+                    credWinReads[static_cast<size_t>(h->sp) * 256 + (h->locus >> 8)]
+                        .fetch_add(1, std::memory_order_relaxed);
                 }
-                if (bins[s].empty()) {
-                    bins[s] = std::move(myBins[s]);
-                } else {
-                    saturatingAddBins(bins[s].data(), myBins[s].data(), COVERAGE_BIN_COUNT);
-                }
-                readCnt[s] += myCnt[s];
-                readLen[s] += myLen[s];
+                if (++counted == withinMargin) break;
+            }
+            if (withinMargin != 1) continue;
+            // Unique win: window count + runner-up gap structure. The
+            // runner-up is the best OTHER stored hit, dead or alive: the gap
+            // measures sequence-level decisiveness, and a hit that only wins
+            // because a better candidate was removed is rightly not immune.
+            uniqTotCnt[top->sp].fetch_add(1, std::memory_order_relaxed);
+            if (top->locus != 0) {
+                uniqWinReads[static_cast<size_t>(top->sp) * 256 + (top->locus >> 8)]
+                    .fetch_add(1, std::memory_order_relaxed);
+            }
+            const Hit *other = (top != begin) ? begin : (begin + 1 < end ? begin + 1 : nullptr);
+            if (other == nullptr) {
+                uniqSoleCnt[top->sp].fetch_add(1, std::memory_order_relaxed);
+            } else {
+                int b = static_cast<int>((top->score - other->score) * 100.0f + 0.5f);
+                b = b < 0 ? 0 : (b > 100 ? 100 : b);
+                gapHist[static_cast<size_t>(top->sp) * 101 + b]
+                    .fetch_add(1, std::memory_order_relaxed);
             }
         }
-        uniqScanSec += secondsSince(t0);
+        distStatSec += secondsSince(t0);
+    }
 
-        bool removedAny = false;
-        for (uint32_t s = 0; s < S; ++s) {
-            if (!alive[s] || readCnt[s] < UNIQ_EVENNESS_MIN_READS || spGenomeSize[s] == 0) {
-                continue; // too little exclusive evidence (or no genome size) to judge
+    // All breadth/evenness numbers of one axis, from a 256-window count row.
+    struct AxisMetrics {
+        uint64_t n = 0;
+        int k = 0;
+        double ratio = -1.0, log10P = 0.0, evenness = -1.0;
+        double trimmedRatio = -1.0, trimmedEvenness = -1.0;
+    };
+
+    AxisMetrics computeAxis(const std::atomic<uint32_t> *row, int windowCnt) const {
+        AxisMetrics m;
+        uint32_t counts[256];
+        int k = 0;
+        uint64_t n = 0;
+        const int limit = windowCnt < 256 ? windowCnt : 256;
+        for (int w = 0; w < limit; ++w) {
+            const uint32_t c = row[w].load(std::memory_order_relaxed);
+            if (c == 0) continue;
+            counts[k++] = c;
+            n += c;
+        }
+        if (n == 0 || windowCnt < 2) return m;
+        m.n = n;
+        m.k = k;
+        m.ratio = breadthRatio(windowCnt, k, n);
+        m.log10P = breadthLog10P(windowCnt, k, n);
+        if (k >= 2) {
+            double sumClogC = 0.0;
+            for (int i = 0; i < k; ++i) {
+                sumClogC += static_cast<double>(counts[i]) * std::log2(static_cast<double>(counts[i]));
             }
-            const CovMetric metric =
-                computeCoverageMetric(bins[s], readCnt[s], readLen[s], spGenomeSize[s]);
-            if (metric.adjustedEvenness < static_cast<double>(par.minUniqAdjEvenness)) {
+            const double H = std::log2(static_cast<double>(n)) - sumClogC / static_cast<double>(n);
+            m.evenness = std::max(0.0, H) / std::log2(static_cast<double>(k));
+        }
+        // Hot-trim: remove the smallest set of hottest windows explaining
+        // >= --trim-breadth of the reads, then re-measure the residue.
+        if (par.trimBreadth > 0.0f) {
+            std::sort(counts, counts + k, [](uint32_t a, uint32_t b) { return a > b; });
+            const uint64_t target = static_cast<uint64_t>(
+                std::ceil(static_cast<double>(par.trimBreadth) * static_cast<double>(n)));
+            const int maxTrim = std::min(k, windowCnt - 2);
+            int trim = 0;
+            uint64_t trimmedReads = 0;
+            while (trim < maxTrim && trimmedReads < target) {
+                trimmedReads += counts[trim];
+                ++trim;
+            }
+            const uint64_t n2 = n - trimmedReads;
+            const int k2 = k - trim;
+            const int w2 = windowCnt - trim;
+            if (n2 > 0 && k2 > 0 && w2 >= 2) {
+                m.trimmedRatio = breadthRatio(w2, k2, n2);
+                if (k2 >= 2) {
+                    double sumClogC = 0.0;
+                    for (int i = trim; i < k; ++i) {
+                        sumClogC += static_cast<double>(counts[i]) * std::log2(static_cast<double>(counts[i]));
+                    }
+                    const double H = std::log2(static_cast<double>(n2)) - sumClogC / static_cast<double>(n2);
+                    m.trimmedEvenness = std::max(0.0, H) / std::log2(static_cast<double>(k2));
+                }
+            }
+        }
+        return m;
+    }
+
+    // Uniq-gap immunity: wins with no stored runner-up, or by a wide median
+    // margin, certify real distinctive sequence; skip the distribution axes.
+    bool uniqGapImmune(uint32_t s) const {
+        const uint64_t tot = uniqTotCnt[s].load(std::memory_order_relaxed);
+        if (tot == 0) return false;
+        const uint64_t sole = uniqSoleCnt[s].load(std::memory_order_relaxed);
+        if (par.uniqSoleExempt > 0.0f
+            && static_cast<double>(sole) / static_cast<double>(tot)
+                   >= static_cast<double>(par.uniqSoleExempt)) {
+            return true;
+        }
+        if (par.uniqGapExempt > 0.0f && tot > sole) {
+            const uint64_t withRunnerUp = tot - sole;
+            const uint64_t targetRank = (withRunnerUp - 1) / 2; // lower median
+            uint64_t seen = 0;
+            for (int b = 0; b <= 100; ++b) {
+                seen += gapHist[static_cast<size_t>(s) * 101 + b].load(std::memory_order_relaxed);
+                if (seen > targetRank) {
+                    return static_cast<double>(b) / 100.0 >= static_cast<double>(par.uniqGapExempt);
+                }
+            }
+        }
+        return false;
+    }
+
+    bool applyCreditedDistributionGates() {
+        collectDistributionStats();
+        const bool rescueOn = par.trimRescue > 0.0f && par.trimBreadth > 0.0f;
+        bool removedAny = false;
+        for (uint32_t s = 0; s < speciesCount(); ++s) {
+            if (!alive[s] || spWindowCnt[s] < 2) continue;
+            if (uniqGapImmune(s)) continue;
+            const AxisMetrics m = computeAxis(&credWinReads[static_cast<size_t>(s) * 256], spWindowCnt[s]);
+            if (m.n == 0) continue;
+            if (par.minBreadthRatio > 0.0f
+                && m.ratio >= 0.0 && m.ratio < static_cast<double>(par.minBreadthRatio)
+                && m.log10P < BREADTH_LOG10P_GUARD
+                && !(rescueOn && m.trimmedRatio >= static_cast<double>(par.trimRescue))) {
                 alive[s] = 0;
-                ++removed.uniqEvenness;
+                ++removed.breadth;
+                removedAny = true;
+                continue;
+            }
+            if (par.minAdjEvenness > 0.0f && m.n >= EVENNESS_MIN_READS
+                && m.evenness >= 0.0 && m.evenness < static_cast<double>(par.minAdjEvenness)
+                && !(rescueOn && m.trimmedEvenness >= static_cast<double>(par.trimRescue))) {
+                alive[s] = 0;
+                ++removed.evenness;
                 removedAny = true;
             }
         }
         return removedAny;
     }
 
-    // Phase-1 outer gate (DB re-read, converged assignments only): adjusted
-    // evenness of genome coverage over the top surviving hit + within-margin
-    // ties per read, so a species' coverage cannot be padded by positions of
-    // reads it would never win. Tie-capped reads DO contribute: like the
-    // breadth gate, this judges the shape of the evidence, which capping
-    // would distort rather than protect (see creditReads).
-    bool applyCoverageGate() {
-        const auto t0 = std::chrono::steady_clock::now();
-        const uint32_t S = speciesCount();
-        std::vector<std::vector<uint8_t>> bins(S);
-        std::vector<uint64_t> readCnt(S, 0);
-        std::vector<uint64_t> readLen(S, 0);
-
-        // Parallel DB re-scan; per-thread lazy bins merged with saturating
-        // adds, which are order-independent (min(255, total)) -> deterministic.
-#ifdef OPENMP
-#pragma omp parallel
-#endif
-        {
-            int threadIdx = 0;
-#ifdef OPENMP
-            threadIdx = omp_get_thread_num();
-#endif
-            std::vector<std::vector<uint8_t>> myBins(S);
-            std::vector<uint64_t> myCnt(S, 0);
-            std::vector<uint64_t> myLen(S, 0);
-            CandidateDBEntry entry;
-#ifdef OPENMP
-#pragma omp for schedule(dynamic, 1024)
-#endif
-            for (size_t i = 0; i < entryCount; ++i) {
-                if (!reader.getByIndex(i, entry, threadIdx)) {
-                    continue;
-                }
-                // Pass 1: tie-set size among the surviving candidates.
-                float tieThreshold = 0.0f;
-                size_t withinMargin = 0;
-                for (const SpeciesCandidate &candidate : entry.candidates) {
-                    const auto it = spIndex.find(candidate.speciesId);
-                    if (it == spIndex.end() || !alive[it->second] || !candidatePasses(candidate)) {
-                        continue;
-                    }
-                    if (withinMargin == 0) {
-                        tieThreshold = candidate.idScore
-                            * tieMarginFactor(candidate.idScore, par.tieRatio);
-                    } else if (candidate.idScore <= tieThreshold) {
-                        break;
-                    }
-                    ++withinMargin;
-                }
-                if (withinMargin == 0) {
-                    continue;
-                }
-                // Pass 2: accumulate the within-margin candidates' positions.
-                size_t credited = 0;
-                for (const SpeciesCandidate &candidate : entry.candidates) {
-                    const auto it = spIndex.find(candidate.speciesId);
-                    if (it == spIndex.end() || !alive[it->second] || !candidatePasses(candidate)) {
-                        continue;
-                    }
-                    if (!candidate.kmerPositions.empty()) {
-                        const uint32_t s = it->second;
-                        if (myBins[s].empty()) {
-                            myBins[s].resize(COVERAGE_BIN_COUNT, 0);
-                        }
-                        for (const uint16_t pos : candidate.kmerPositions) {
-                            if (myBins[s][pos] < 255) {
-                                myBins[s][pos]++;
-                            }
-                        }
-                        myCnt[s] += 1;
-                        myLen[s] += entry.queryLength;
-                    }
-                    if (++credited == withinMargin) {
-                        break;
-                    }
-                }
-            }
-#ifdef OPENMP
-#pragma omp critical(coverage_merge)
-#endif
-            for (uint32_t s = 0; s < S; ++s) {
-                if (myBins[s].empty()) {
-                    continue;
-                }
-                if (bins[s].empty()) {
-                    bins[s] = std::move(myBins[s]);
-                } else {
-                    saturatingAddBins(bins[s].data(), myBins[s].data(), COVERAGE_BIN_COUNT);
-                }
-                readCnt[s] += myCnt[s];
-                readLen[s] += myLen[s];
-            }
-        }
-        covScanSec += secondsSince(t0);
-
+    bool applyUniqueDistributionGates() {
+        collectDistributionStats();
+        const bool rescueOn = par.trimRescue > 0.0f && par.trimBreadth > 0.0f;
         bool removedAny = false;
-        for (uint32_t s = 0; s < S; ++s) {
-            if (!alive[s] || readCnt[s] == 0 || spGenomeSize[s] == 0) {
-                continue; // no positions / no genome size -> not evaluable
-            }
-            const CovMetric metric =
-                computeCoverageMetric(bins[s], readCnt[s], readLen[s], spGenomeSize[s]);
-            if (metric.adjustedEvenness < static_cast<double>(par.minAdjEvenness)) {
+        for (uint32_t s = 0; s < speciesCount(); ++s) {
+            if (!alive[s] || spWindowCnt[s] < 2) continue;
+            if (uniqGapImmune(s)) continue;
+            const AxisMetrics m = computeAxis(&uniqWinReads[static_cast<size_t>(s) * 256], spWindowCnt[s]);
+            if (m.n == 0) continue;
+            if (par.minUniqueBreadthRatio > 0.0f
+                && m.ratio >= 0.0 && m.ratio < static_cast<double>(par.minUniqueBreadthRatio)
+                && m.log10P < BREADTH_LOG10P_GUARD
+                && !(rescueOn && m.trimmedRatio >= static_cast<double>(par.trimRescue))) {
                 alive[s] = 0;
-                ++removed.evenness;
+                ++removed.uniqueBreadth;
+                removedAny = true;
+                continue;
+            }
+            if (par.minUniqAdjEvenness > 0.0f && m.n >= UNIQ_EVENNESS_MIN_READS
+                && m.evenness >= 0.0 && m.evenness < static_cast<double>(par.minUniqAdjEvenness)
+                && !(rescueOn && m.trimmedEvenness >= static_cast<double>(par.trimRescue))) {
+                alive[s] = 0;
+                ++removed.uniqEvenness;
                 removedAny = true;
             }
         }
@@ -914,8 +893,7 @@ private:
         std::cout << "Species kept                : " << survivors.size() << std::endl;
         std::cout << "Gating time            : load " << loadSec
                   << " s, crediting " << creditSec
-                  << " s, evenness scans " << covScanSec
-                  << " s, uniq-evenness scans " << uniqScanSec << " s" << std::endl;
+                  << " s, distribution stats " << distStatSec << " s" << std::endl;
 
         // Per-species report of survivors under the final assignment.
         std::sort(survivors.begin(), survivors.end(), [this](uint32_t a, uint32_t b) {
@@ -964,8 +942,16 @@ private:
     // Per-round crediting stats (rebuilt by creditReads).
     CreditAccum acc;
 
+    // Distribution-gate stats (rebuilt by collectDistributionStats; shared
+    // atomics so the parallel pass is deterministic).
+    std::vector<std::atomic<uint32_t>> credWinReads; // S * 256 window counts
+    std::vector<std::atomic<uint32_t>> uniqWinReads; // S * 256, unique wins
+    std::vector<std::atomic<uint32_t>> gapHist;      // S * 101, 1% gap bins
+    std::vector<std::atomic<uint64_t>> uniqSoleCnt;  // unique wins with no runner-up
+    std::vector<std::atomic<uint64_t>> uniqTotCnt;   // unique wins total
+
     // Wall-clock breakdown of the decision phase.
-    double loadSec = 0.0, creditSec = 0.0, covScanSec = 0.0, uniqScanSec = 0.0;
+    double loadSec = 0.0, creditSec = 0.0, distStatSec = 0.0;
 
     struct {
         size_t noReads = 0, score = 0, count = 0, uniqueRatio = 0, uniqueTop = 0;
@@ -989,7 +975,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     LocalParameters &par = LocalParameters::getLocalInstance();
 
     par.minAvgScore = 0.3f;
-    par.minAdjEvenness = 0.5f;
+    par.minAdjEvenness = 0.4f; // Pielou window evenness (evenness2) scale
     par.minCount = 0;
     par.minUniqueRatio = 0.001f;
     par.uniqGateMinReads = 10;
@@ -999,6 +985,10 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     par.minLociFrac = 0.05f;
     par.minUniqAdjEvenness = 0.4f;
     par.minUniqueBreadthRatio = 0.1f;
+    par.trimBreadth = 0.7f;   // hot-trim mass fraction for the rescue metrics
+    par.trimRescue = 0.8f;    // trimmed metric >= this cancels a distribution-gate removal
+    par.uniqSoleExempt = 0.5f; // uniq-gap immunity (needs below-tie candidates stored)
+    par.uniqGapExempt = 0.2f;
     par.dropEmptied = 1;
     par.tieRatio = 0.99;
     par.minScore = 0.1f;
