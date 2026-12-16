@@ -196,8 +196,9 @@ public:
     unordered_map<TaxID, uint64_t> sp2totalReadLength;
     // Breadth of genuine sole-winner reads (tie set of exactly one species;
     // wins by the priority/--exp-tiebreak restriction are excluded): one
-    // coverageLocus per read -> occupied genome windows + contributing reads.
-    unordered_map<TaxID, std::bitset<256>> sp2breadthWindows;
+    // coverageLocus per read -> per-window read counts (256 windows; breadth
+    // uses the occupied count, evenness2 the full count distribution).
+    unordered_map<TaxID, std::vector<uint32_t>> sp2breadthWindows;
     unordered_map<TaxID, uint64_t> sp2lociReads;
 
     Taxonomer(

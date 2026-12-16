@@ -1159,7 +1159,9 @@ void Classifier::assignTaxonomy(const MatchType *matchList,
                 for (auto& [spId, windows] : taxonomer.sp2breadthWindows) {
                     #pragma omp critical(sp2coverage_merge)
                     {
-                        sp2breadthWindows_global[spId] |= windows;
+                        auto &dst = sp2breadthWindows_global[spId];
+                        if (dst.empty()) dst.resize(256, 0);
+                        for (int w = 0; w < 256; ++w) dst[w] += windows[w];
                         sp2lociReads_global[spId] += taxonomer.sp2lociReads[spId];
                     }
                 }
@@ -1438,7 +1440,9 @@ bool Classifier::assignTaxonomyFromCandidateDB(
                 for (auto& [spId, windows] : taxonomer.sp2breadthWindows) {
                     #pragma omp critical(sp2coverage_merge)
                     {
-                        sp2breadthWindows_global[spId] |= windows;
+                        auto &dst = sp2breadthWindows_global[spId];
+                        if (dst.empty()) dst.resize(256, 0);
+                        for (int w = 0; w < 256; ++w) dst[w] += windows[w];
                         sp2lociReads_global[spId] += taxonomer.sp2lociReads[spId];
                     }
                 }
@@ -1625,6 +1629,8 @@ void Classifier::rollUpCoverageMetrics(
     uint64_t totalChildReads = 0;
     double weightedBreadthRatio = 0.0;  // children with an evaluable breadth only
     uint64_t breadthChildReads = 0;
+    double weightedEvenness2 = 0.0;     // children with an evaluable evenness2 only
+    uint64_t evenness2ChildReads = 0;
 
     // 1. Recursively process all children FIRST (Post-order traversal)
     for (TaxID childID : childrenIt->second) {
@@ -1651,6 +1657,10 @@ void Classifier::rollUpCoverageMetrics(
                     weightedBreadthRatio += metricIt->second.breadthRatio * reads;
                     breadthChildReads += reads;
                 }
+                if (metricIt->second.evenness2 >= 0.0) {
+                    weightedEvenness2 += metricIt->second.evenness2 * reads;
+                    evenness2ChildReads += reads;
+                }
             }
         }
     }
@@ -1665,6 +1675,9 @@ void Classifier::rollUpCoverageMetrics(
         parentMetric.macroCoverage = weightedMacroCoverage / static_cast<double>(totalChildReads);
         if (breadthChildReads > 0) {
             parentMetric.breadthRatio = weightedBreadthRatio / static_cast<double>(breadthChildReads);
+        }
+        if (evenness2ChildReads > 0) {
+            parentMetric.evenness2 = weightedEvenness2 / static_cast<double>(evenness2ChildReads);
         }
 
         // Save it to the map

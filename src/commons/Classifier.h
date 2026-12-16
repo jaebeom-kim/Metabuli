@@ -84,7 +84,7 @@ protected:
     unordered_map<TaxID, vector<uint8_t>> sp2coverage_global;
     // Breadth of genuine sole-winner reads (merged from the Taxonomers):
     // occupied genome windows + one-locus-per-read counts (see Taxonomer).
-    unordered_map<TaxID, std::bitset<256>> sp2breadthWindows_global;
+    unordered_map<TaxID, std::vector<uint32_t>> sp2breadthWindows_global;
     unordered_map<TaxID, uint64_t> sp2lociReads_global;
     unordered_map<TaxID, CovMetric> sp2covMetric;
     std::vector<double> C_LOG2_C;
@@ -155,10 +155,14 @@ protected:
             || gsIt == sp2genomeSize.end() || gsIt->second == 0) {
             return;
         }
+        const std::vector<uint32_t> &windowReads = sp2breadthWindows_global[spId];
+        int occupied = 0;
+        for (const uint32_t c : windowReads) {
+            occupied += c != 0;
+        }
         metric.breadthRatio = breadthRatio(
-            genomeWindowCount(gsIt->second),
-            static_cast<int>(sp2breadthWindows_global[spId].count()),
-            lociIt->second);
+            genomeWindowCount(gsIt->second), occupied, lociIt->second);
+        metric.evenness2 = pielouWindowEvenness(windowReads);
     }
 
     void rollUpCoverageMetrics(

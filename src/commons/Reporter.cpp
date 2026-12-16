@@ -699,7 +699,7 @@ void Reporter::writeReportFile(
         fp = fopen(reportFileName.c_str(), "w");
     }
     
-    fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tevenness\tcoverage\tmacro_coverage\tadjusted_evenness\tunified_score\tbreadth_ratio\tavg_score\tname\n");
+    fprintf(fp, "#clade_proportion\tclade_count\ttaxon_count\trank\ttaxID\tevenness\tcoverage\tmacro_coverage\tadjusted_evenness\tunified_score\tbreadth_ratio\tevenness2\tavg_score\tname\n");
     writeReport(fp, cladeCounts, species2covMetrics, taxon2avgScore, numOfQuery);
     fclose(fp);
 
@@ -742,7 +742,7 @@ void Reporter::writeReport(
     
     if (taxID == 0) {
         if (cladeCount > 0) {
-            fprintf(FP, "%.4f\t%i\t%i\tno rank\t0\t-\t-\t-\t-\t-\t-\t-\tunclassified\n",
+            fprintf(FP, "%.4f\t%i\t%i\tno rank\t0\t-\t-\t-\t-\t-\t-\t-\t-\tunclassified\n",
                     100 * cladeCount / double(totalReads),
                     cladeCount, taxCount);
         }
@@ -765,8 +765,9 @@ void Reporter::writeReport(
             writeMetricOrDash(FP, evIt->second.adjustedEvenness);
             writeMetricOrDash(FP, evIt->second.unifiedScore);
             writeMetricOrDash(FP, evIt->second.breadthRatio);
+            writeMetricOrDash(FP, evIt->second.evenness2);
         } else {
-            fprintf(FP, "\t-\t-\t-\t-\t-\t-");
+            fprintf(FP, "\t-\t-\t-\t-\t-\t-\t-");
         }
 
         auto scoreIt = taxon2avgScore.find(taxID);
@@ -942,6 +943,8 @@ void Reporter::rollUpCoverageMetrics(
     uint64_t totalChildReads = 0;
     double weightedBreadthRatio = 0.0;  // children with an evaluable breadth only
     uint64_t breadthChildReads = 0;
+    double weightedEvenness2 = 0.0;     // children with an evaluable evenness2 only
+    uint64_t evenness2ChildReads = 0;
 
     // 1. Recursively process all children FIRST (Post-order traversal)
     for (TaxID childID : childrenIt->second) {
@@ -968,6 +971,10 @@ void Reporter::rollUpCoverageMetrics(
                     weightedBreadthRatio += metricIt->second.breadthRatio * reads;
                     breadthChildReads += reads;
                 }
+                if (metricIt->second.evenness2 >= 0.0) {
+                    weightedEvenness2 += metricIt->second.evenness2 * reads;
+                    evenness2ChildReads += reads;
+                }
             }
         }
     }
@@ -982,6 +989,9 @@ void Reporter::rollUpCoverageMetrics(
         parentMetric.macroCoverage = weightedMacroCoverage / static_cast<double>(totalChildReads);
         if (breadthChildReads > 0) {
             parentMetric.breadthRatio = weightedBreadthRatio / static_cast<double>(breadthChildReads);
+        }
+        if (evenness2ChildReads > 0) {
+            parentMetric.evenness2 = weightedEvenness2 / static_cast<double>(evenness2ChildReads);
         }
 
         // Save it to the map

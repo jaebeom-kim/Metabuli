@@ -7,6 +7,7 @@
 // unified score, the 256-window macro grid, one-locus-per-read breadth
 // (k/E with its significance bound), and the genome-size table they need.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
@@ -22,6 +23,7 @@ struct CovMetric {
     double unifiedScore;
     double macroCoverage;
     double breadthRatio = -1.0;
+    double evenness2 = -1.0; // Pielou window evenness of sole-winner read loci
 };
 
 // Compute genome-coverage metrics for one species from its per-bin hit counts.
@@ -66,6 +68,28 @@ inline double breadthRatio(int windowCnt, int occupiedWindows, uint64_t lociRead
     const double W = static_cast<double>(windowCnt);
     const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(lociReads)));
     return E > 0.0 ? static_cast<double>(occupiedWindows) / E : -1.0;
+}
+
+// Pielou evenness H / log2(k) of one-locus-per-read window counts (k =
+// occupied windows). Unlike the entropy-based adjusted evenness it does not
+// mix breadth in (normalized by occupied, not expected, windows), has no
+// histogram saturation, and no read-internal correlation. Returns -1 when
+// fewer than 2 windows are occupied.
+inline double pielouWindowEvenness(const std::vector<uint32_t> &windowReads) {
+    double sumClogC = 0.0;
+    uint64_t n = 0;
+    int k = 0;
+    for (const uint32_t c : windowReads) {
+        if (c == 0) continue;
+        sumClogC += static_cast<double>(c) * std::log2(static_cast<double>(c));
+        n += c;
+        ++k;
+    }
+    if (k < 2) {
+        return -1.0;
+    }
+    const double H = std::log2(static_cast<double>(n)) - sumClogC / static_cast<double>(n);
+    return std::max(0.0, H) / std::log2(static_cast<double>(k));
 }
 
 // Load speciesId -> genome size from species2genomeSize.tsv (col0 = speciesId,

@@ -329,7 +329,9 @@ void Taxonomer<MatchType>::chooseBestTaxonFromCandidates(
             const uint16_t locus = coverageLocus(selectedCandidate.kmerPositions);
             if (locus != 0) {
                 sp2lociReads[selectedCandidate.speciesId] += 1;
-                sp2breadthWindows[selectedCandidate.speciesId].set(locus >> 8);
+                auto &windowReads = sp2breadthWindows[selectedCandidate.speciesId];
+                if (windowReads.empty()) windowReads.resize(256, 0);
+                windowReads[locus >> 8] += 1;
             }
         }
     }
@@ -446,7 +448,9 @@ void Taxonomer<MatchType>::chooseBestTaxon(
             const uint16_t locus = coverageLocus(breadthPositions);
             if (locus != 0) {
                 sp2lociReads[speciesScore.taxId] += 1;
-                sp2breadthWindows[speciesScore.taxId].set(locus >> 8);
+                auto &windowReads = sp2breadthWindows[speciesScore.taxId];
+                if (windowReads.empty()) windowReads.resize(256, 0);
+                windowReads[locus >> 8] += 1;
             }
         }
     }
