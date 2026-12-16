@@ -454,6 +454,27 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &multiBreadth,
                 "^[0-1]$"),
+        WINDOW_RUNS(WINDOW_RUNS_ID,
+                "--window-runs",
+                "inspect-candidates: report occupied-window run counts and z-scores vs random placement (0 = off)",
+                "inspect-candidates: report windowRuns/runsZ (credited loci) and uniqWindowRuns/uniqRunsZ (unique-top loci): the number of contiguous blocks of occupied genome windows, and its z-score under random placement of k occupied among W windows (E = k(W-k+1)/W). Breadth and evenness are permutation-invariant; runs see the arrangement: a species confined to contiguous divergence islands has far fewer runs than random (strongly negative z), while random missing windows keep z near 0. 0 disables.",
+                typeid(int),
+                (void *) &windowRuns,
+                "^[0-1]$"),
+        UNIQ_GAP(UNIQ_GAP_ID,
+                "--uniq-gap",
+                "inspect-candidates: report the runner-up gap structure of unique-top reads (0 = off)",
+                "inspect-candidates: for each species' unique-top reads, report uniqSoleFrac (fraction with no other candidate on the read at all), and over the reads that do have a runner-up, uniqGapMed / uniqGapQ25 (median / lower-quartile of winner idScore minus the best other candidate's). A real species wins its unique reads in its own distinctive regions -- the runner-up is absent or far below; a reference-vs-strain shadow wins only by the local reference-distance difference, so the source species sits close behind on nearly every unique read (small gaps, soleFrac near 0). Needs a candidate DB that stores below-tie candidates (create-candidates --top-species 0 or a large N). 0 disables.",
+                typeid(int),
+                (void *) &uniqGap,
+                "^[0-1]$"),
+        GENUS_UNIQ_RATIO(GENUS_UNIQ_RATIO_ID,
+                "--genus-uniq-ratio",
+                "inspect-candidates: report uniqueTop / genus-max uniqueTop (0 = off)",
+                "inspect-candidates: report genusUniqRatio = the species' unique-top read count over the maximum unique-top count within its genus (1 for the genus' best species; '-' when the species has no genus rank or the genus max is 0). This is the quantity filter-candidates' --min-genus-uniq-ratio gates on, computed here over all inspected species without removals, so thresholds can be previewed. 0 disables.",
+                typeid(int),
+                (void *) &inspectGenusUniqRatio,
+                "^[0-1]$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
                 "--max-tie-set",
                 "Max. num. of tied top hits; reads above this credit no reads/avgScore.",
@@ -526,11 +547,11 @@ LocalParameters::LocalParameters() :
                 "^[0-1]$"),
         TRIM_BREADTH(TRIM_BREADTH_ID,
                 "--trim-breadth",
-                "inspect-candidates: hot-window-trimmed breadth (N hottest windows removed; 0 disables)",
-                "inspect-candidates: remove the N hottest genome windows (by one-locus-per-read occupancy) and the reads in them, then report the residual breadth: hotFrac (fraction of loci reads in the trimmed windows), trimmedRatio (k'/E' over the remaining W-N windows), trimmedLog10P. A conserved-region pile-up loses its breadth entirely (hotFrac near 1, no residual spread); a genuinely present low-abundance species keeps a uniform residual spread (trimmedRatio near 1). Requires the --macro-cov columns. 0 disables.",
-                typeid(int),
+                "inspect-candidates: trim the hottest windows explaining this fraction of loci reads, report residual breadth (0 disables)",
+                "inspect-candidates: remove the smallest set of hottest genome windows (by one-locus-per-read occupancy) whose reads sum to at least this fraction of the species' loci reads, then report the residual breadth: hotWindows (how many windows that took -- few means concentration, many means the mass is spread), hotFrac (the fraction actually removed), trimmedRatio (k'/E' over the remaining windows), trimmedLog10P, and trimmedEvenness (Pielou evenness of the surviving window counts). Hits pulled from relatives pile into a few conserved windows, so a genuine species sheds them within a few windows and keeps a uniform residual spread (trimmedRatio near 1), while a shadow confined to divergence islands loses its breadth entirely. Requires the --macro-cov columns. 0 disables.",
+                typeid(float),
                 (void *) &trimBreadth,
-                "^[0-9]+$"),
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
         AVG_SCORE(AVG_SCORE_ID,
                 "--avg-score",
                 "inspect-candidates: report mean idScore over credited reads (0/1)",
@@ -973,7 +994,7 @@ LocalParameters::LocalParameters() :
     inspectUniqueRatio = 0;
     inspectUnifiedScore = 0;
     inspectAdjEvenness = 0;
-    trimBreadth = 0;
+    trimBreadth = 0.0f;
     uniqueBreadth = 0;
     minBreadthRatio = 0.0f;
     minUniqueTop = 0;
@@ -984,6 +1005,9 @@ LocalParameters::LocalParameters() :
     minUniqueBreadthRatio = 0.0f;
     minGenusUniqRatio = 0.0f;
     multiBreadth = 0;
+    windowRuns = 0;
+    uniqGap = 0;
+    inspectGenusUniqRatio = 0;
     expTieBreak = 0;
     // Superkingdom taxonomy id
     bacteriaTaxId = 2;
@@ -1258,6 +1282,9 @@ LocalParameters::LocalParameters() :
     inspectCandidates.push_back(&MACRO_COV);
     inspectCandidates.push_back(&MACRO_STRONG_COV);
     inspectCandidates.push_back(&MULTI_BREADTH);
+    inspectCandidates.push_back(&WINDOW_RUNS);
+    inspectCandidates.push_back(&UNIQ_GAP);
+    inspectCandidates.push_back(&GENUS_UNIQ_RATIO);
     inspectCandidates.push_back(&UNIFIED_SCORE);
     inspectCandidates.push_back(&UNIQUE_BREADTH);
     inspectCandidates.push_back(&ADJ_EVENNESS);

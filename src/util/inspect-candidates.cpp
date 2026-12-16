@@ -65,11 +65,15 @@
 //                    over credited reads (adjEvenness) and over unique-top
 //                    reads only (uniqAdjEvenness). Needs a --kmer-pos DB and
 //                    genome sizes.
-//   --trim-breadth <N> : hot-window-trimmed breadth. Remove the N hottest
-//                    genome windows (by one-locus-per-read occupancy) and the
-//                    reads inside them, then re-evaluate the residual spread:
+//   --trim-breadth <frac> : hot-window-trimmed breadth. Remove the smallest
+//                    set of hottest genome windows (by one-locus-per-read
+//                    occupancy) whose reads sum to at least <frac> of the
+//                    species' loci reads, then re-evaluate the residual
+//                    spread: hotWindows (how many windows that took),
 //                    hotFrac (fraction of loci reads removed), trimmedRatio
-//                    (k'/E' over the remaining W-N windows), trimmedLog10P.
+//                    (k'/E' over the remaining windows), trimmedLog10P, and
+//                    trimmedEvenness (Pielou evenness of the surviving
+//                    window counts).
 //                    A conserved-region/repeat pile-up loses its breadth
 //                    entirely (hotFrac ~1), while a genuinely present
 //                    low-abundance species keeps a near-uniform residual
@@ -98,7 +102,36 @@ struct SpeciesMetrics {
     std::vector<uint8_t> uniqueBins; // same histogram over unique-top reads only (adj evenness)
     uint64_t uniqueBinReads = 0;
     uint64_t uniqueBinReadLen = 0;
+    uint64_t uniqSole = 0;           // unique-top reads with no other candidate at all
+    std::vector<uint32_t> gapHist;   // winner-minus-runner-up idScore gap, 1% bins (lazily 101)
+    std::vector<uint32_t> uniqueWindowReads; // unique-top reads per window (uniqEvenness2; lazily 256)
 };
+
+// Number of maximal blocks of consecutive occupied windows in [0, W).
+int countWindowRuns(const std::bitset<256> &bm, int W) {
+    int runs = 0;
+    bool prev = false;
+    for (int i = 0; i < W && i < 256; ++i) {
+        const bool cur = bm[i];
+        if (cur && !prev) ++runs;
+        prev = cur;
+    }
+    return runs;
+}
+
+// z-score of the run count under random placement of k occupied among W
+// windows: E[R] = k(W-k+1)/W, Var[R] = k(k-1)(W-k)(W-k+1) / (W^2 (W-1)).
+// Negative z = fewer runs than random = occupied windows clump into blocks.
+// NaN when not evaluable (k < 2 or k = W: variance 0).
+double windowRunsZ(int W, int k, int runs) {
+    const double w = W, kk = k;
+    const double var = kk * (kk - 1.0) * (w - kk) * (w - kk + 1.0) / (w * w * (w - 1.0));
+    if (W < 2 || var <= 0.0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const double expected = kk * (w - kk + 1.0) / w;
+    return (static_cast<double>(runs) - expected) / std::sqrt(var);
+}
 
 } // namespace
 
@@ -138,9 +171,12 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     const float strongThreshold = par.inspectMacroStrongCov;
     const bool doStrongCov = strongThreshold > 0.0f;
     const bool doMultiBreadth = par.multiBreadth != 0; // opt-in, like strong
-    const int trimBreadth = par.trimBreadth; // hottest windows to trim (0 = off)
-    const bool doTrimBreadth = trimBreadth > 0;
-    const bool doUniqueBreadth = par.uniqueBreadth != 0;
+    const float trimFrac = par.trimBreadth; // loci-read mass fraction to trim (0 = off)
+    const bool doTrimBreadth = trimFrac > 0.0f;
+    const bool doWindowRuns = par.windowRuns != 0; // opt-in
+    const bool doUniqGap = par.uniqGap != 0;       // opt-in
+    const bool doGenusUniq = par.inspectGenusUniqRatio != 0; // opt-in
+    const bool doUniqueBreadth = par.uniqueBreadth != 0 || doWindowRuns; // runs need the unique bitmap
     const int maxTieCredit = par.maxTieCredit; // reads with a larger tie set credit nothing (0 = off)
     const bool doAdjEvenness = par.inspectAdjEvenness != 0;
     const bool noFlag = par.inspectMacroCov == 0 && par.inspectAvgScore == 0
@@ -240,7 +276,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 st.binReads += 1;
                 st.binReadLen += entry.queryLength;
             }
-            if (doMacroCov) {
+            if (doMacroCov || doAdjEvenness) { // adjEvenness: evenness2 needs windowReads
                 const uint16_t locus = coverageLocus(cand.kmerPositions);
                 if (locus != 0) {
                     st.lociReads += 1;
@@ -248,7 +284,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     if (doMultiBreadth) {
                         st.fineWindows.set(locus >> 5);
                     }
-                    if (doTrimBreadth) {
+                    if (doTrimBreadth || doAdjEvenness) {
                         if (st.windowReads.empty()) {
                             st.windowReads.resize(256, 0);
                         }
@@ -301,11 +337,33 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
             topSt.uniqueTop += 1;
             topSt.uniqueScoreSum += entry.candidates[0].idScore;
-            if (doUniqueBreadth) {
+            if (doUniqGap) {
+                // Runner-up structure of this unique win: the best other
+                // candidate is candidates[1] (lists are best-first).
+                if (entry.candidates.size() < 2) {
+                    topSt.uniqSole += 1;
+                } else {
+                    const float gap = entry.candidates[0].idScore - entry.candidates[1].idScore;
+                    int b = static_cast<int>(gap * 100.0f + 0.5f);
+                    b = b < 0 ? 0 : (b > 100 ? 100 : b);
+                    if (topSt.gapHist.empty()) {
+                        topSt.gapHist.resize(101, 0);
+                    }
+                    topSt.gapHist[b] += 1;
+                }
+            }
+            if (doUniqueBreadth || doAdjEvenness || doTrimBreadth) {
                 const uint16_t locus = coverageLocus(entry.candidates[0].kmerPositions);
                 if (locus != 0) {
                     topSt.uniqueLociReads += 1;
                     topSt.uniqueWindows.set(locus >> 8);
+                    // uniqEvenness2 and the trimmed unique columns need counts
+                    if (doAdjEvenness || doTrimBreadth) {
+                        if (topSt.uniqueWindowReads.empty()) {
+                            topSt.uniqueWindowReads.resize(256, 0);
+                        }
+                        topSt.uniqueWindowReads[locus >> 8] += 1;
+                    }
                 }
             }
             if (doAdjEvenness && !entry.candidates[0].kmerPositions.empty()) {
@@ -336,9 +394,29 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         }
     }
     if (doUnifiedScore) out << "\tunifiedScore";
-    if (doTrimBreadth) out << "\thotFrac\ttrimmedRatio\ttrimmedLog10P";
+    if (doTrimBreadth) out << "\thotWindows\thotFrac\ttrimmedRatio\ttrimmedLog10P\ttrimmedEvenness"
+                              "\ttrimmedUniqRatio\ttrimmedUniqEvenness";
     if (doUniqueBreadth) out << "\tuniqLociReads\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
-    if (doAdjEvenness) out << "\tadjEvenness\tuniqAdjEvenness";
+    if (doWindowRuns) out << "\twindowRuns\trunsZ\tuniqWindowRuns\tuniqRunsZ";
+    if (doUniqGap) out << "\tuniqSoleFrac\tuniqGapMed\tuniqGapQ25";
+
+    // Genus-relative uniqueness: species -> genus (exact genus rank only, like
+    // filter-candidates' gate), then the max uniqueTop within each genus.
+    std::unordered_map<TaxID, TaxID> sp2genus;
+    std::unordered_map<TaxID, uint64_t> genusMaxUniq;
+    if (doGenusUniq) {
+        for (const auto &kv : stats) {
+            const TaxID g = taxonomy->getTaxIdAtRank(kv.first, "genus");
+            if (g == 0) continue;
+            const TaxonNode *gn = taxonomy->taxonNode(g, false);
+            if (gn == nullptr || std::string(taxonomy->getString(gn->rankIdx)) != "genus") continue;
+            sp2genus[kv.first] = g;
+            uint64_t &m = genusMaxUniq[g];
+            m = std::max(m, kv.second.uniqueTop);
+        }
+    }
+    if (doAdjEvenness) out << "\tadjEvenness\tuniqAdjEvenness\tevenness2\tuniqEvenness2";
+    if (doGenusUniq) out << "\tgenusUniqRatio";
     out << "\n";
 
     // Rows, most-credited species first (taxId tiebreak for determinism).
@@ -457,10 +535,13 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
                                       ? genomeWindowCount(gsIt->second) : 0;
             if (st.windowReads.empty() || st.lociReads == 0 || windowCnt < 2) {
-                out << "\t-\t-\t-"; // no loci or no usable genome size
+                out << "\t-\t-\t-\t-\t-"; // no loci or no usable genome size
             } else {
-                // Trim the N hottest windows and the reads inside them, then
-                // re-evaluate the residual spread over the remaining windows.
+                // Trim the smallest set of hottest windows whose reads sum to
+                // at least trimFrac of the loci reads, then re-evaluate the
+                // residual spread over the remaining windows. The number of
+                // windows that takes (hotWindows) is itself a concentration
+                // statistic: few for a pile-up, many for an even spread.
                 std::vector<uint32_t> counts;
                 counts.reserve(64);
                 for (int w = 0; w < windowCnt && w < 256; ++w) {
@@ -468,24 +549,101 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 }
                 std::sort(counts.begin(), counts.end(),
                           [](uint32_t a, uint32_t b) { return a > b; });
-                const int trim = std::min<int>({trimBreadth,
-                                                static_cast<int>(counts.size()),
-                                                windowCnt - 2});
+                const uint64_t targetMass = static_cast<uint64_t>(
+                    std::ceil(static_cast<double>(trimFrac) * static_cast<double>(st.lociReads)));
+                const int maxTrim = std::min<int>(static_cast<int>(counts.size()), windowCnt - 2);
+                int trim = 0;
                 uint32_t trimmedReads = 0;
-                for (int i = 0; i < trim; ++i) trimmedReads += counts[i];
+                while (trim < maxTrim && trimmedReads < targetMass) {
+                    trimmedReads += counts[trim];
+                    ++trim;
+                }
+                out << '\t' << trim;
                 const uint32_t n2 = st.lociReads - trimmedReads;
                 const int k2 = static_cast<int>(counts.size()) - trim;
                 const int w2 = windowCnt - trim;
                 out << '\t' << static_cast<double>(trimmedReads) / static_cast<double>(st.lociReads);
                 if (n2 == 0) {
                     // Everything lived in the trimmed hot windows: a pure
-                    // pile-up has no residual breadth.
-                    out << "\t0\t0";
+                    // pile-up has no residual breadth or evenness.
+                    out << "\t0\t0\t-";
                 } else {
                     const double W2 = static_cast<double>(w2);
                     const double E2 = W2 * (1.0 - std::pow(1.0 - 1.0 / W2, static_cast<double>(n2)));
                     out << '\t' << (E2 > 0.0 ? static_cast<double>(k2) / E2 : 0.0)
                         << '\t' << breadthLog10P(w2, k2, n2);
+                    // trimmedEvenness: Pielou H / log2(k2) over the windows
+                    // that survive the trim -- how even the species' coverage
+                    // is once its pulled-hit hot spots are removed. A genuine
+                    // species keeps a uniform residue; a shadow's residue
+                    // stays lumpy.
+                    if (k2 < 2) {
+                        out << "\t-";
+                    } else {
+                        double sumClogC = 0.0;
+                        for (size_t i = static_cast<size_t>(trim); i < counts.size(); ++i) {
+                            sumClogC += static_cast<double>(counts[i])
+                                        * std::log2(static_cast<double>(counts[i]));
+                        }
+                        const double H = std::log2(static_cast<double>(n2))
+                                         - sumClogC / static_cast<double>(n2);
+                        out << '\t' << std::max(0.0, H) / std::log2(static_cast<double>(k2));
+                    }
+                }
+            }
+            // Same mass-based trim applied to the UNIQUE-top window counts:
+            // trimmedUniqRatio (residual breadth k'/E') and trimmedUniqEvenness
+            // (Pielou over the surviving unique window counts).
+            {
+                const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
+                                          ? genomeWindowCount(gsIt->second) : 0;
+                std::vector<uint32_t> counts;
+                uint64_t un = 0;
+                if (!st.uniqueWindowReads.empty() && windowCnt >= 2) {
+                    counts.reserve(64);
+                    for (int w = 0; w < windowCnt && w < 256; ++w) {
+                        if (st.uniqueWindowReads[w] > 0) {
+                            counts.push_back(st.uniqueWindowReads[w]);
+                            un += st.uniqueWindowReads[w];
+                        }
+                    }
+                }
+                if (counts.empty() || un == 0) {
+                    out << "\t-\t-";
+                } else {
+                    std::sort(counts.begin(), counts.end(),
+                              [](uint32_t a, uint32_t b) { return a > b; });
+                    const uint64_t targetMass = static_cast<uint64_t>(
+                        std::ceil(static_cast<double>(trimFrac) * static_cast<double>(un)));
+                    const int maxTrim = std::min<int>(static_cast<int>(counts.size()), windowCnt - 2);
+                    int trim = 0;
+                    uint64_t trimmedReads = 0;
+                    while (trim < maxTrim && trimmedReads < targetMass) {
+                        trimmedReads += counts[trim];
+                        ++trim;
+                    }
+                    const uint64_t n2 = un - trimmedReads;
+                    const int k2 = static_cast<int>(counts.size()) - trim;
+                    const int w2 = windowCnt - trim;
+                    if (n2 == 0 || k2 == 0) {
+                        out << "\t0\t-";
+                    } else {
+                        const double W2 = static_cast<double>(w2);
+                        const double E2 = W2 * (1.0 - std::pow(1.0 - 1.0 / W2, static_cast<double>(n2)));
+                        out << '\t' << (E2 > 0.0 ? static_cast<double>(k2) / E2 : 0.0);
+                        if (k2 < 2) {
+                            out << "\t-";
+                        } else {
+                            double sumClogC = 0.0;
+                            for (size_t i = static_cast<size_t>(trim); i < counts.size(); ++i) {
+                                sumClogC += static_cast<double>(counts[i])
+                                            * std::log2(static_cast<double>(counts[i]));
+                            }
+                            const double H = std::log2(static_cast<double>(n2))
+                                             - sumClogC / static_cast<double>(n2);
+                            out << '\t' << std::max(0.0, H) / std::log2(static_cast<double>(k2));
+                        }
+                    }
                 }
             }
         }
@@ -505,6 +663,51 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     << '\t' << breadthLog10P(windowCnt, uk, un);
             }
         }
+        if (doWindowRuns) {
+            const auto gsIt = sp2genomeSize.find(internalId);
+            const int windowCnt = (gsIt != sp2genomeSize.end() && gsIt->second > 0)
+                                      ? genomeWindowCount(gsIt->second) : 0;
+            const auto emitRuns = [&](const std::bitset<256> &bm) {
+                const int k = static_cast<int>(bm.count());
+                if (windowCnt < 2 || k == 0) {
+                    out << "\t-\t-";
+                    return;
+                }
+                const int runs = countWindowRuns(bm, windowCnt);
+                const double z = windowRunsZ(windowCnt, k, runs);
+                out << '\t' << runs;
+                if (std::isnan(z)) {
+                    out << "\t-";
+                } else {
+                    out << '\t' << z;
+                }
+            };
+            emitRuns(st.windows);
+            emitRuns(st.uniqueWindows);
+        }
+        if (doUniqGap) {
+            const uint64_t withRunnerUp = st.gapHist.empty()
+                ? 0 : st.uniqueTop - st.uniqSole;
+            if (st.uniqueTop == 0) {
+                out << "\t-\t-\t-";
+            } else {
+                out << '\t' << static_cast<double>(st.uniqSole) / static_cast<double>(st.uniqueTop);
+                if (withRunnerUp == 0) {
+                    out << "\t-\t-"; // every unique win had no competitor
+                } else {
+                    const auto quantile = [&](double q) {
+                        const uint64_t target = static_cast<uint64_t>(q * static_cast<double>(withRunnerUp - 1));
+                        uint64_t seen = 0;
+                        for (int b = 0; b <= 100; ++b) {
+                            seen += st.gapHist[b];
+                            if (seen > target) return static_cast<double>(b) / 100.0;
+                        }
+                        return 1.0;
+                    };
+                    out << '\t' << quantile(0.5) << '\t' << quantile(0.25);
+                }
+            }
+        }
         if (doAdjEvenness) {
             const auto gsIt = sp2genomeSize.find(internalId);
             const bool haveGs = gsIt != sp2genomeSize.end() && gsIt->second > 0;
@@ -519,6 +722,50 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             } else {
                 out << '\t' << computeCoverageMetric(
                     st.uniqueBins, st.uniqueBinReads, st.uniqueBinReadLen, gsIt->second).adjustedEvenness;
+            }
+            // evenness2 / uniqEvenness2: Pielou evenness H / log2(k) of the
+            // one-locus-per-read window counts (k = occupied windows), over
+            // credited and unique-top reads respectively. Unlike adjEvenness
+            // it does not mix breadth in (normalized by occupied, not
+            // expected, windows), has no uint8 saturation, and no
+            // read-internal correlation -- it asks only how even the reads
+            // are across the windows the species actually occupies.
+            const auto emitPielou = [&](const std::vector<uint32_t> &counts) {
+                if (counts.empty()) {
+                    out << "\t-";
+                    return;
+                }
+                double sumClogC = 0.0;
+                uint64_t n = 0;
+                int k = 0;
+                for (int w = 0; w < 256; ++w) {
+                    const uint32_t c = counts[w];
+                    if (c == 0) continue;
+                    sumClogC += static_cast<double>(c) * std::log2(static_cast<double>(c));
+                    n += c;
+                    ++k;
+                }
+                if (k < 2) {
+                    out << "\t-"; // 0 or 1 occupied window: evenness undefined
+                } else {
+                    const double H = std::log2(static_cast<double>(n)) - sumClogC / static_cast<double>(n);
+                    out << '\t' << std::max(0.0, H) / std::log2(static_cast<double>(k));
+                }
+            };
+            emitPielou(st.windowReads);
+            emitPielou(st.uniqueWindowReads);
+        }
+        if (doGenusUniq) {
+            const auto gIt = sp2genus.find(internalId);
+            if (gIt == sp2genus.end()) {
+                out << "\t-"; // no genus rank
+            } else {
+                const uint64_t mx = genusMaxUniq[gIt->second];
+                if (mx == 0) {
+                    out << "\t-";
+                } else {
+                    out << '\t' << static_cast<double>(st.uniqueTop) / static_cast<double>(mx);
+                }
             }
         }
         out << '\n';

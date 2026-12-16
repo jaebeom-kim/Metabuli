@@ -132,6 +132,9 @@ public:
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
     PARAMETER(MIN_GENUS_UNIQ_RATIO)
     PARAMETER(MULTI_BREADTH)
+    PARAMETER(WINDOW_RUNS)
+    PARAMETER(UNIQ_GAP)
+    PARAMETER(GENUS_UNIQ_RATIO)
     PARAMETER(MAX_TIE_CREDIT)
     PARAMETER(MIN_LOCI_FRAC)
     PARAMETER(MIN_UNIQ_ADJ_EVENNESS)
@@ -294,6 +297,9 @@ public:
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
     float minGenusUniqRatio;     // filter-candidates: remove a species whose unique-top reads are below this fraction of its genus' best (0 = disabled)
     int multiBreadth;            // inspect-candidates: add breadth columns at 512/1024/2048 windows (0 = off)
+    int windowRuns;              // inspect-candidates: report runs (contiguous occupied-window blocks) and their z-score vs random placement, credited and unique (0 = off)
+    int uniqGap;                 // inspect-candidates: report the runner-up score-gap structure of unique-top reads (uniqSoleFrac, uniqGapMed, uniqGapQ25; 0 = off)
+    int inspectGenusUniqRatio;   // inspect-candidates: report uniqueTop / genus max uniqueTop (what --min-genus-uniq-ratio gates on; 0 = off)
     int maxTieCredit;      // filter/inspect-candidates: reads tied across more than this many species credit no per-species metrics (conserved-region reads; 0 = disabled)
     float minLociFrac;     // filter-candidates: min fraction of credited reads carrying a genome position; ~0 means every match sits in non-representative strain content (DB-contamination signal). Auto-disabled when the DB stores no positions. 0 = disabled
     float minUniqAdjEvenness;    // filter-candidates: min adjusted evenness over unique-top reads' k-mer positions (outer gate, re-reads the DB; >=10 unique positioned reads only; 0 = disabled)
@@ -304,7 +310,7 @@ public:
     int inspectAvgScore;   // inspect-candidates: 1 = report mean idScore over credited reads
     int inspectUniqueRatio;// inspect-candidates: 1 = report unique-top counts and fraction
     int inspectUnifiedScore;// inspect-candidates: 1 = report unified score (2^H_obs / effective bins over the credited reads' k-mer position bins; same formula as the classify report)
-    int trimBreadth;       // inspect-candidates: trim the N hottest genome windows (and their reads) and report the residual breadth (hotFrac, trimmedRatio, trimmedLog10P); 0 disables
+    float trimBreadth;     // inspect-candidates: trim the hottest genome windows explaining this fraction of loci reads and report the residual breadth (hotWindows, hotFrac, trimmedRatio, trimmedLog10P); 0 disables
     int uniqueBreadth;     // inspect-candidates: 1 = report the breadth (k/E) of unique-top reads only (sole winner within the tie margin), excluding breadth borrowed via ties
     int inspectAdjEvenness;// inspect-candidates: 1 = report adjusted evenness twice (credited reads / unique-top reads)
     int minCladeCount;
