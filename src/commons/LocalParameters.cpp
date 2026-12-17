@@ -792,9 +792,17 @@ LocalParameters::LocalParameters() :
         MIN_EUK_CONTIG_LEN(MIN_EUK_CONTIG_LEN_ID,
                 "--min-euk-contig-len",
                 "Skip eukaryotic scaffolds shorter than this length (bp) during build (0: off)",
-                "During build, skip scaffolds/contigs shorter than this length (bp) from genomes under Eukaryota (0: off). Small eukaryotic scaffolds are frequently contamination.",
+                "During build, skip scaffolds/contigs shorter than this length (bp) from genomes under Eukaryota (0: off). Small eukaryotic scaffolds are frequently contamination. Sequences whose header mentions 'plasmid' are exempt.",
                 typeid(int),
                 (void *) &minEukContigLen,
+                "^[0-9]+$",
+                MMseqsParameter::COMMAND_CLUSTLINEAR),
+        MIN_PROK_CONTIG_LEN(MIN_PROK_CONTIG_LEN_ID,
+                "--min-prok-contig-len",
+                "Skip prokaryotic contigs shorter than this length (bp) during build (0: off)",
+                "During build, skip scaffolds/contigs shorter than this length (bp) from prokaryotic genomes -- species NOT under Eukaryota and NOT under Viruses (0: off). Small contigs in prokaryotic assemblies are frequently contamination or low-quality fragments. Sequences whose header mentions 'plasmid' are exempt.",
+                typeid(int),
+                (void *) &minProkContigLen,
                 "^[0-9]+$",
                 MMseqsParameter::COMMAND_CLUSTLINEAR),
         PACK_INFO(PACK_INFO_ID,
@@ -1009,6 +1017,7 @@ LocalParameters::LocalParameters() :
     candidateOnly = false;
     minAdjEvenness = 0.5f;
     minEukContigLen = 0;
+    minProkContigLen = 0;
     inspectMacroCov = 0;
     inspectMacroStrongCov = 0.0f;
     inspectAvgScore = 0;
@@ -1132,6 +1141,7 @@ LocalParameters::LocalParameters() :
     build.push_back(&SKIP_PRODIGAL_TAXA);
     build.push_back(&GV_BINS);
     build.push_back(&MIN_EUK_CONTIG_LEN);
+    build.push_back(&MIN_PROK_CONTIG_LEN);
     build.push_back(&SDUST_T);
     build.push_back(&SDUST_W);
 
@@ -1162,6 +1172,7 @@ LocalParameters::LocalParameters() :
     updateDB.push_back(&SKIP_PRODIGAL_TAXA);
     updateDB.push_back(&GV_BINS);
     updateDB.push_back(&MIN_EUK_CONTIG_LEN);
+    updateDB.push_back(&MIN_PROK_CONTIG_LEN);
 
     // add-sub-db (same build options as updateDB)
     addSubDb = updateDB;

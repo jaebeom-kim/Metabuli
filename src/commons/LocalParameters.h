@@ -188,6 +188,7 @@ public:
     PARAMETER(SKIP_PRODIGAL_TAXA)
     PARAMETER(GV_BINS)
     PARAMETER(MIN_EUK_CONTIG_LEN)
+    PARAMETER(MIN_PROK_CONTIG_LEN)
     PARAMETER(PACK_INFO)
     PARAMETER(SDUST_T)
     PARAMETER(SDUST_W)
@@ -350,6 +351,7 @@ public:
     // selection for species under the virus clade (--virus-taxid, NCBI 10239).
     int gvBins;
     int minEukContigLen;
+    int minProkContigLen;        // build: skip prokaryotic (non-Eukaryota, non-Viruses) contigs shorter than this (0 = off)
     int packInfo;
     int sdustT;  // --sdust-t: SDUST score threshold (used when --mask 2)
     int sdustW;  // --sdust-w: SDUST window length (used when --mask 2)

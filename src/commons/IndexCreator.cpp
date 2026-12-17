@@ -1,4 +1,5 @@
 #include "IndexCreator.h"
+#include <cctype>
 #include "FileUtil.h"
 #include "LocalUtil.h"
 #include "ProdigalWrapper.h"
@@ -11,6 +12,32 @@
 #include "common.h"
 
 extern const char *version;
+
+
+// True when a sequence header (name or comment) mentions "plasmid"
+// (case-insensitive). Plasmids are legitimately short replicons, so the
+// contig-length filters (--min-euk-contig-len / --min-prok-contig-len)
+// exempt them.
+static bool headerMentionsPlasmid(const KSeqWrapper::KSeqEntry &e) {
+    static const char *needle = "plasmid";
+    for (const kstring_t *field : {&e.name, &e.comment}) {
+        if (field->s == nullptr || field->l < 7) {
+            continue;
+        }
+        const char *s = field->s;
+        const size_t end = field->l - 7;
+        for (size_t i = 0; i <= end; ++i) {
+            size_t j = 0;
+            while (j < 7 && std::tolower(static_cast<unsigned char>(s[i + j])) == needle[j]) {
+                ++j;
+            }
+            if (j == 7) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 IndexCreator::IndexCreator(
     const LocalParameters & par, 
@@ -1516,12 +1543,19 @@ bool IndexCreator::extractKmerFromSixFrames(
                 KSeqWrapper* kseq = KSeqFactory(fastaPaths[accessionBatches[batchIdx].whichFasta].c_str());
                 size_t seqCnt = 0;
                 size_t idx = 0;
-                // Optionally drop short scaffolds/contigs of eukaryotic genomes
-                // (often contamination); only for species under Eukaryota and
-                // only when --min-euk-contig-len > 0.
-                const bool skipSmallEukScaffolds =
-                    (par.minEukContigLen > 0) && (taxonomy->getEukaryotaTaxID() != 0)
-                    && taxonomy->IsAncestor(taxonomy->getEukaryotaTaxID(), accessionBatches[batchIdx].speciesID);
+                // Optionally drop short scaffolds/contigs (often contamination):
+                // --min-euk-contig-len for species under Eukaryota,
+                // --min-prok-contig-len for the rest except Viruses.
+                uint64_t minContigLen = 0;
+                if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
+                    const TaxID eukId = taxonomy->getEukaryotaTaxID();
+                    const TaxID virusId = taxonomy->getVirusTaxID();
+                    if (eukId != 0 && taxonomy->IsAncestor(eukId, accessionBatches[batchIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minEukContigLen);
+                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minProkContigLen);
+                    }
+                }
                 while (kseq->ReadEntry()) {
                     if (seqCnt == accessionBatches[batchIdx].orders[idx]) {
                         if (accessionBatches[batchIdx].taxIDs[idx] == 0) {
@@ -1533,8 +1567,9 @@ bool IndexCreator::extractKmerFromSixFrames(
                         }
                         const KSeqWrapper::KSeqEntry & e = kseq->entry;
 
-                        // Skip short eukaryotic scaffolds (likely contamination).
-                        if (skipSmallEukScaffolds && e.sequence.l < static_cast<uint64_t>(par.minEukContigLen)) {
+                        // Skip short scaffolds/contigs (likely contamination).
+                        if (minContigLen > 0 && e.sequence.l < minContigLen
+                            && !headerMentionsPlasmid(e)) {
                             idx++;
                             if (idx == accessionBatches[batchIdx].lengths.size()) {
                                 break;
@@ -1729,12 +1764,19 @@ size_t IndexCreator::fillTargetKmerBufferWithPos(
                         prodigal);
                 }
                 
-                // Optionally drop short scaffolds/contigs of eukaryotic genomes
-                // (often contamination). Only for species under Eukaryota, and
-                // only when --min-euk-contig-len > 0.
-                const bool skipSmallEukScaffolds =
-                    (par.minEukContigLen > 0) && (taxonomy->getEukaryotaTaxID() != 0)
-                    && taxonomy->IsAncestor(taxonomy->getEukaryotaTaxID(), spBatches[spIdx].speciesID);
+                // Optionally drop short scaffolds/contigs (often contamination):
+                // --min-euk-contig-len for species under Eukaryota,
+                // --min-prok-contig-len for the rest except Viruses.
+                uint64_t minContigLen = 0;
+                if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
+                    const TaxID eukId = taxonomy->getEukaryotaTaxID();
+                    const TaxID virusId = taxonomy->getVirusTaxID();
+                    if (eukId != 0 && taxonomy->IsAncestor(eukId, spBatches[spIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minEukContigLen);
+                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, spBatches[spIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minProkContigLen);
+                    }
+                }
 
                 // Extract k-mers from each fasta batch
                 const auto & fastaBatches = spBatches[spIdx].fastaBatches;
@@ -1778,8 +1820,9 @@ size_t IndexCreator::fillTargetKmerBufferWithPos(
                         }
                         TaxID taxId = taxIt->second;
 
-                        // Skip short eukaryotic scaffolds (likely contamination).
-                        if (skipSmallEukScaffolds && e.sequence.l < static_cast<uint64_t>(par.minEukContigLen)) {
+                        // Skip short scaffolds/contigs (likely contamination).
+                        if (minContigLen > 0 && e.sequence.l < minContigLen
+                            && !headerMentionsPlasmid(e)) {
                             genomicPos += e.sequence.l;
                             seqCnt++;
                             continue;
@@ -2125,12 +2168,19 @@ size_t IndexCreator::fillTargetKmerBuffer(Buffer<Kmer> &kmerBuffer,
                 KSeqWrapper* kseq = KSeqFactory(fastaPaths[accessionBatches[batchIdx].whichFasta].c_str());
                 size_t seqCnt = 0;
                 size_t idx = 0;
-                // Optionally drop short scaffolds/contigs of eukaryotic genomes
-                // (often contamination); only for species under Eukaryota and
-                // only when --min-euk-contig-len > 0.
-                const bool skipSmallEukScaffolds =
-                    (par.minEukContigLen > 0) && (taxonomy->getEukaryotaTaxID() != 0)
-                    && taxonomy->IsAncestor(taxonomy->getEukaryotaTaxID(), accessionBatches[batchIdx].speciesID);
+                // Optionally drop short scaffolds/contigs (often contamination):
+                // --min-euk-contig-len for species under Eukaryota,
+                // --min-prok-contig-len for the rest except Viruses.
+                uint64_t minContigLen = 0;
+                if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
+                    const TaxID eukId = taxonomy->getEukaryotaTaxID();
+                    const TaxID virusId = taxonomy->getVirusTaxID();
+                    if (eukId != 0 && taxonomy->IsAncestor(eukId, accessionBatches[batchIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minEukContigLen);
+                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
+                        minContigLen = static_cast<uint64_t>(par.minProkContigLen);
+                    }
+                }
                 while (kseq->ReadEntry()) {
                     if (seqCnt == accessionBatches[batchIdx].orders[idx]) {
                         bool doMasking = par.maskMode;
@@ -2152,8 +2202,9 @@ size_t IndexCreator::fillTargetKmerBuffer(Buffer<Kmer> &kmerBuffer,
                         }
                         const KSeqWrapper::KSeqEntry & e = kseq->entry;
 
-                        // Skip short eukaryotic scaffolds (likely contamination).
-                        if (skipSmallEukScaffolds && e.sequence.l < static_cast<uint64_t>(par.minEukContigLen)) {
+                        // Skip short scaffolds/contigs (likely contamination).
+                        if (minContigLen > 0 && e.sequence.l < minContigLen
+                            && !headerMentionsPlasmid(e)) {
                             idx++;
                             if (idx == accessionBatches[batchIdx].lengths.size()) {
                                 break;
