@@ -42,9 +42,10 @@
 //                    E = W(1-(1-1/W)^n), and log10 of the uniform-placement
 //                    tail bound P(<= k windows) <= C(W,k) * (k/W)^n.
 //                    Needs a --kmer-pos DB and genome sizes.
-//   --macro-strong-cov <thr> : occupancy of strong matches (ANY candidate with
-//                    idScore >= thr, tie-set membership ignored) plus
-//                    strongVsAll = strongRatio / ratio. A true
+//   --macro-strong-cov <thr> : occupancy of strong top/tie matches (tie-set
+//                    members with idScore >= thr; capped reads included) plus
+//                    strongVsAll = strongRatio / ratio and strongLociFrac
+//                    (positioned fraction of strong matches). A true
 //                    species keeps strongVsAll near 1; a relative of a
 //                    database-absent organism keeps broad weak coverage while
 //                    its strong reads collapse into shared regions
@@ -93,11 +94,9 @@ struct SpeciesMetrics {
     std::vector<uint32_t> windowReads; // reads per window (trimmed breadth; lazily sized to 256)
     uint32_t uniqueLociReads = 0;    // unique-top reads with a locus
     std::bitset<256> uniqueWindows;  // distinct windows their loci occupy
-    uint32_t strongLociReads = 0;    // strong matches with a locus
+    uint64_t strongHits = 0;         // top/tie members with a strong score (with or without locus)
+    uint32_t strongLociReads = 0;    // ... of those, with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
-    uint64_t strongHits = 0;         // strong matches total (with or without locus)
-    uint32_t strongTieLoci = 0;      // OLD definition: strong AND in the top/tie set, with a locus
-    std::bitset<256> strongTieWindows; // distinct windows those loci occupy
     uint64_t strongUniqTotal = 0;    // unique-top reads whose winning score is strong
     uint32_t strongUniqLoci = 0;     // ... of those, with a locus
     std::bitset<256> strongUniqWindows; // distinct windows those loci occupy
@@ -268,6 +267,11 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
         // in -- so inspect's matching columns must measure the same thing.
         const auto addDistribution = [&](const SpeciesCandidate &cand) {
             SpeciesMetrics &st = stats[cand.speciesId];
+            // Strong = top/tie member with idScore >= --macro-strong-cov.
+            const bool strongHit = doStrongCov && cand.idScore >= strongThreshold;
+            if (strongHit) {
+                st.strongHits += 1;
+            }
             if ((doUnifiedScore || doAdjEvenness) && !cand.kmerPositions.empty()) {
                 // Full position histogram (saturating counts), as the classify
                 // path aggregates per-species coverage bins.
@@ -290,11 +294,9 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     if (doMultiBreadth) {
                         st.fineWindows.set(locus >> 5);
                     }
-                    if (doStrongCov && cand.idScore >= strongThreshold) {
-                        // Old top/tie-restricted strong definition, kept for
-                        // comparison with the all-hits strong columns.
-                        st.strongTieLoci += 1;
-                        st.strongTieWindows.set(locus >> 8);
+                    if (strongHit) {
+                        st.strongLociReads += 1;
+                        st.strongWindows.set(locus >> 8);
                     }
                     if (doTrimBreadth || doAdjEvenness) {
                         if (st.windowReads.empty()) {
@@ -305,27 +307,6 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 }
             }
         };
-
-        // Strong stratification counts ANY candidate at or above the
-        // threshold, tie-set membership ignored: it measures where the
-        // species itself matches strongly, even on reads where it is
-        // outranked. The all-read baseline (`ratio`) stays top/tie, so
-        // strongVsAll compares the species' own strong-match coverage
-        // against the coverage of the reads it actually wins or ties.
-        if (doStrongCov) {
-            for (const SpeciesCandidate &cand : entry.candidates) {
-                if (cand.idScore < strongThreshold) {
-                    break; // candidates are best-first
-                }
-                SpeciesMetrics &st = stats[cand.speciesId];
-                st.strongHits += 1;
-                const uint16_t locus = coverageLocus(cand.kmerPositions);
-                if (locus != 0) {
-                    st.strongLociReads += 1;
-                    st.strongWindows.set(locus >> 8);
-                }
-            }
-        }
 
         // Tie-capped read: credits no reads/avgScore (anti-inflation), but
         // still counts in the uniqueness denominator (tieAwareReads) and in
@@ -409,8 +390,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio\tuniqueAvgScore";
     if (doMacroCov) out << "\tlociReads\tlociFrac\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll"
-                          "\tstrongLociFrac\tstrongUniqLociFrac\tstrongUniqBreadthRatio"
-                          "\tstrongTieLociReads\tstrongTieWindows\tstrongTieRatio\tstrongTieLog10P\tstrongTieVsAll";
+                          "\tstrongLociFrac\tstrongUniqLociFrac\tstrongUniqBreadthRatio";
     if (doMultiBreadth) {
         for (const int scale : {512, 1024, 2048}) {
             out << "\twindows" << scale << "\tratio" << scale << "\tlog10P" << scale;
@@ -549,26 +529,6 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                                                  st.strongUniqLoci);
                 } else {
                     out << "\t-";
-                }
-                // Old top/tie-restricted strong columns (strong AND in the
-                // tie set), alongside the all-hits strong columns above.
-                {
-                    const uint32_t tn = st.strongTieLoci;
-                    const int tk = static_cast<int>(st.strongTieWindows.count());
-                    if (!evaluable || tn == 0) {
-                        out << '\t' << tn << '\t' << tk << "\t-\t-\t-";
-                    } else {
-                        const int windowCnt = genomeWindowCount(gsIt->second);
-                        const double tieRatioVal = breadthRatio(windowCnt, tk, tn);
-                        out << '\t' << tn << '\t' << tk
-                            << '\t' << tieRatioVal
-                            << '\t' << (windowCnt >= 2 ? breadthLog10P(windowCnt, tk, tn) : 0.0);
-                        if (allRatio > 0.0 && tieRatioVal >= 0.0) {
-                            out << '\t' << tieRatioVal / allRatio;
-                        } else {
-                            out << "\t-";
-                        }
-                    }
                 }
             }
             if (doMultiBreadth) {

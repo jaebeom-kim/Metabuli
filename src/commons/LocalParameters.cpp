@@ -541,7 +541,7 @@ LocalParameters::LocalParameters() :
         MACRO_STRONG_COV(MACRO_STRONG_COV_ID,
                 "--macro-strong-cov",
                 "inspect-candidates: strong-match score threshold for stratified occupancy (0 disables)",
-                "inspect-candidates: idScore threshold above which a candidate counts as a strong match, regardless of tie-set membership (below-tie candidates included). >0 adds the genome-window occupancy of strong matches and its comparison to the top/tie all-read occupancy (strongVsAll = strongRatio/ratio); a false relative keeps broad weak coverage but its strong matches collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
+                "inspect-candidates: idScore threshold above which a top/tie member counts as a strong match (tie-capped reads included; below-tie candidates do NOT count). >0 adds the genome-window occupancy of strong matches, strongVsAll = strongRatio/ratio, strongLociFrac, and the strong unique columns; a false relative keeps broad weak coverage but its strong wins collapse into shared regions. Implies the --macro-cov columns. 0 disables.",
                 typeid(float),
                 (void *) &inspectMacroStrongCov,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
