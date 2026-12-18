@@ -135,7 +135,9 @@ public:
                     ++creditedRounds;
                     continue;
                 }
-                if ((par.minBreadthRatio > 0.0f || par.minAdjEvenness > 0.0f)
+                if ((par.minBreadthRatio > 0.0f || par.minAdjEvenness > 0.0f
+                     || (par.strongScore > 0.0f
+                         && (par.minStrongLociFrac > 0.0f || par.minStrongBreadthRatio > 0.0f)))
                     && applyCreditedDistributionGates()) {
                     ++coverageRounds;
                     continue;
@@ -147,7 +149,8 @@ public:
                 ++uniquenessRounds;
                 continue;
             }
-            if ((par.minUniqueBreadthRatio > 0.0f || par.minUniqAdjEvenness > 0.0f)
+            if ((par.minUniqueBreadthRatio > 0.0f || par.minUniqAdjEvenness > 0.0f
+                 || (par.strongScore > 0.0f && par.minStrongUniqBreadthRatio > 0.0f))
                 && applyUniqueDistributionGates()) {
                 ++uniqEvennessRounds;
                 continue;
@@ -280,6 +283,7 @@ private:
             }
         }
 
+        hasPositions = anyPositions;
         useLociFracGate = par.minLociFrac > 0.0f && anyPositions;
         if (par.minLociFrac > 0.0f && !anyPositions) {
             std::cout << "Note: --min-loci-frac ignored (candidate DB carries no k-mer positions)." << std::endl;
@@ -630,12 +634,13 @@ private:
     // genuine victim's residue turns uniform once those are trimmed
     // (defender high -> rescued), while a shadow stays confined.
     //
-    // Above all four axes sits the uniq-gap immunity (--uniq-sole-exempt /
-    // --uniq-gap-exempt): a species that wins its unique reads with no stored
-    // runner-up, or by a wide score margin, carries real distinctive sequence
-    // -- no distribution shape can fake that -- and skips these gates. A
-    // shadow's unique wins always have the source species a few percent
-    // behind, so it is never immune.
+    // The uniq-gap immunity (--uniq-sole-exempt / --uniq-gap-exempt) does NOT
+    // apply here: decisive unique wins rebut the LEAKAGE null (the genus
+    // gate's hypothesis) but not the CONFINEMENT null these gates test --
+    // reads from a database-unique island (mobile element, contamination) win
+    // unopposed yet prove only the island, not the organism. The defender for
+    // genuinely present species here is the trim-rescue (pulled-hit victims
+    // keep a uniform residue). The immunity shields the genus gate only.
     //
     // Stats are shared atomic counters (relaxed adds commute), so the pass is
     // parallel AND bitwise deterministic for any thread count.
@@ -651,12 +656,22 @@ private:
             gapHist = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 101);
             uniqSoleCnt = std::vector<std::atomic<uint64_t>>(S);
             uniqTotCnt = std::vector<std::atomic<uint64_t>>(S);
+            if (par.strongScore > 0.0f) {
+                strongHitCnt = std::vector<std::atomic<uint64_t>>(S);
+                strongLociCnt = std::vector<std::atomic<uint64_t>>(S);
+                strongWinReads = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 256);
+                strongUniqWinReads = std::vector<std::atomic<uint32_t>>(static_cast<size_t>(S) * 256);
+            }
         }
         for (auto &a : credWinReads) a.store(0, std::memory_order_relaxed);
         for (auto &a : uniqWinReads) a.store(0, std::memory_order_relaxed);
         for (auto &a : gapHist) a.store(0, std::memory_order_relaxed);
         for (auto &a : uniqSoleCnt) a.store(0, std::memory_order_relaxed);
         for (auto &a : uniqTotCnt) a.store(0, std::memory_order_relaxed);
+        for (auto &a : strongHitCnt) a.store(0, std::memory_order_relaxed);
+        for (auto &a : strongLociCnt) a.store(0, std::memory_order_relaxed);
+        for (auto &a : strongWinReads) a.store(0, std::memory_order_relaxed);
+        for (auto &a : strongUniqWinReads) a.store(0, std::memory_order_relaxed);
 
 #ifdef OPENMP
 #pragma omp parallel for schedule(dynamic, 4096)
@@ -688,6 +703,14 @@ private:
                     credWinReads[static_cast<size_t>(h->sp) * 256 + (h->locus >> 8)]
                         .fetch_add(1, std::memory_order_relaxed);
                 }
+                if (par.strongScore > 0.0f && h->score >= par.strongScore) {
+                    strongHitCnt[h->sp].fetch_add(1, std::memory_order_relaxed);
+                    if (h->locus != 0) {
+                        strongLociCnt[h->sp].fetch_add(1, std::memory_order_relaxed);
+                        strongWinReads[static_cast<size_t>(h->sp) * 256 + (h->locus >> 8)]
+                            .fetch_add(1, std::memory_order_relaxed);
+                    }
+                }
                 if (++counted == withinMargin) break;
             }
             if (withinMargin != 1) continue;
@@ -699,6 +722,10 @@ private:
             if (top->locus != 0) {
                 uniqWinReads[static_cast<size_t>(top->sp) * 256 + (top->locus >> 8)]
                     .fetch_add(1, std::memory_order_relaxed);
+                if (par.strongScore > 0.0f && top->score >= par.strongScore) {
+                    strongUniqWinReads[static_cast<size_t>(top->sp) * 256 + (top->locus >> 8)]
+                        .fetch_add(1, std::memory_order_relaxed);
+                }
             }
             const Hit *other = (top != begin) ? begin : (begin + 1 < end ? begin + 1 : nullptr);
             if (other == nullptr) {
@@ -808,7 +835,6 @@ private:
         bool removedAny = false;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
             if (!alive[s] || spWindowCnt[s] < 2) continue;
-            if (uniqGapImmune(s)) continue;
             const AxisMetrics m = computeAxis(&credWinReads[static_cast<size_t>(s) * 256], spWindowCnt[s]);
             if (m.n == 0) continue;
             if (par.minBreadthRatio > 0.0f
@@ -826,6 +852,40 @@ private:
                 alive[s] = 0;
                 ++removed.evenness;
                 removedAny = true;
+                continue;
+            }
+            if (par.strongScore <= 0.0f) {
+                continue;
+            }
+            // Strong loci fraction: of the strong top/tie hits, how many carry
+            // a genome position. High-scoring matches landing exclusively on
+            // non-representative content signal contamination/HGT.
+            if (par.minStrongLociFrac > 0.0f && hasPositions) {
+                const uint64_t sh = strongHitCnt[s].load(std::memory_order_relaxed);
+                if (sh >= LOCI_FRAC_MIN_READS
+                    && static_cast<double>(strongLociCnt[s].load(std::memory_order_relaxed))
+                               / static_cast<double>(sh)
+                           < static_cast<double>(par.minStrongLociFrac)) {
+                    alive[s] = 0;
+                    ++removed.strongLociFrac;
+                    removedAny = true;
+                    continue;
+                }
+            }
+            // Strong breadth: the species' high-scoring won/tied evidence must
+            // spread over its genome; a shadow's strong wins collapse into
+            // shared regions even when its overall coverage is broad.
+            if (par.minStrongBreadthRatio > 0.0f) {
+                const AxisMetrics sm = computeAxis(&strongWinReads[static_cast<size_t>(s) * 256],
+                                                   spWindowCnt[s]);
+                if (sm.n > 0 && sm.ratio >= 0.0
+                    && sm.ratio < static_cast<double>(par.minStrongBreadthRatio)
+                    && sm.log10P < BREADTH_LOG10P_GUARD
+                    && !(rescueOn && sm.trimmedRatio >= static_cast<double>(par.trimRescue))) {
+                    alive[s] = 0;
+                    ++removed.strongBreadth;
+                    removedAny = true;
+                }
             }
         }
         return removedAny;
@@ -837,7 +897,6 @@ private:
         bool removedAny = false;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
             if (!alive[s] || spWindowCnt[s] < 2) continue;
-            if (uniqGapImmune(s)) continue;
             const AxisMetrics m = computeAxis(&uniqWinReads[static_cast<size_t>(s) * 256], spWindowCnt[s]);
             if (m.n == 0) continue;
             if (par.minUniqueBreadthRatio > 0.0f
@@ -855,6 +914,20 @@ private:
                 alive[s] = 0;
                 ++removed.uniqEvenness;
                 removedAny = true;
+                continue;
+            }
+            // Strong unique breadth: decisive exclusive wins must spread.
+            if (par.strongScore > 0.0f && par.minStrongUniqBreadthRatio > 0.0f) {
+                const AxisMetrics sm = computeAxis(&strongUniqWinReads[static_cast<size_t>(s) * 256],
+                                                   spWindowCnt[s]);
+                if (sm.n > 0 && sm.ratio >= 0.0
+                    && sm.ratio < static_cast<double>(par.minStrongUniqBreadthRatio)
+                    && sm.log10P < BREADTH_LOG10P_GUARD
+                    && !(rescueOn && sm.trimmedRatio >= static_cast<double>(par.trimRescue))) {
+                    alive[s] = 0;
+                    ++removed.strongUniqBreadth;
+                    removedAny = true;
+                }
             }
         }
         return removedAny;
@@ -885,6 +958,11 @@ private:
         std::cout << "Species removed (breadth)   : " << removed.breadth << std::endl;
         std::cout << "Species removed (evenness)  : " << removed.evenness << std::endl;
         std::cout << "Species removed (genus-uniq): " << removed.genusUniq << std::endl;
+        if (par.strongScore > 0.0f) {
+            std::cout << "Species removed (strong-loci-frac): " << removed.strongLociFrac << std::endl;
+            std::cout << "Species removed (strong-breadth)  : " << removed.strongBreadth << std::endl;
+            std::cout << "Species removed (strong-uniq-br)  : " << removed.strongUniqBreadth << std::endl;
+        }
 
         std::vector<uint32_t> survivors;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
@@ -925,6 +1003,7 @@ private:
     const float logMaxE;
     const size_t tieCap; // --max-tie-credit, 0 = off
     bool useLociFracGate = false;
+    bool hasPositions = false;
 
     // Per-read candidate hits, best-first, as one flat CSR array.
     std::vector<Hit> hits;
@@ -949,6 +1028,11 @@ private:
     std::vector<std::atomic<uint32_t>> gapHist;      // S * 101, 1% gap bins
     std::vector<std::atomic<uint64_t>> uniqSoleCnt;  // unique wins with no runner-up
     std::vector<std::atomic<uint64_t>> uniqTotCnt;   // unique wins total
+    // Strong (top/tie member with idScore >= --strong-score) stats.
+    std::vector<std::atomic<uint64_t>> strongHitCnt;  // strong hits, with or without locus
+    std::vector<std::atomic<uint64_t>> strongLociCnt; // ... of those, with a locus
+    std::vector<std::atomic<uint32_t>> strongWinReads;     // S * 256 window counts
+    std::vector<std::atomic<uint32_t>> strongUniqWinReads; // S * 256, strong sole-top wins
 
     // Wall-clock breakdown of the decision phase.
     double loadSec = 0.0, creditSec = 0.0, distStatSec = 0.0;
@@ -958,6 +1042,7 @@ private:
         size_t uniqueAvg = 0, lociFrac = 0, uniqueBreadth = 0;
         size_t breadth = 0, uniqEvenness = 0, evenness = 0;
         size_t genusUniq = 0;
+        size_t strongLociFrac = 0, strongBreadth = 0, strongUniqBreadth = 0;
     } removed;
     size_t creditedRounds = 0, coverageRounds = 0;      // phase 1
     size_t uniquenessRounds = 0, uniqEvennessRounds = 0; // phase 2

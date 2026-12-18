@@ -485,16 +485,44 @@ LocalParameters::LocalParameters() :
         UNIQ_SOLE_EXEMPT(UNIQ_SOLE_EXEMPT_ID,
                 "--uniq-sole-exempt",
                 "filter-candidates: skip distribution gates when >= this fraction of unique wins have no runner-up (0 = off)",
-                "filter-candidates: uniq-gap immunity, part 1. A species whose unique-top reads mostly have NO other stored candidate at all carries genuinely distinctive sequence; when that fraction is at least this value the species skips the breadth/evenness gates entirely. Needs a candidate DB that stores below-tie candidates. 0 disables.",
+                "filter-candidates: uniq-gap immunity, part 1 (genus gate only). A species whose unique-top reads mostly have NO other stored candidate at all cannot be a leak of a relative; when that fraction is at least this value the species skips the --min-genus-uniq-ratio gate. Distribution gates are unaffected (decisive wins do not rebut spatial confinement). Needs a candidate DB that stores below-tie candidates. 0 disables.",
                 typeid(float),
                 (void *) &uniqSoleExempt,
                 "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
         UNIQ_GAP_EXEMPT(UNIQ_GAP_EXEMPT_ID,
                 "--uniq-gap-exempt",
                 "filter-candidates: skip distribution gates when the median unique-win margin is at least this (0 = off)",
-                "filter-candidates: uniq-gap immunity, part 2. Over a species' unique-top reads that do have a runner-up, take the median of (winner idScore - best other candidate's idScore). A real species wins decisively (large margins); a reference-vs-strain shadow wins only by the local reference-distance difference (margins of a few percent). When the median margin is at least this value the species skips the breadth/evenness gates. Needs a candidate DB that stores below-tie candidates. 0 disables.",
+                "filter-candidates: uniq-gap immunity, part 2 (genus gate only). Over a species' unique-top reads that do have a runner-up, take the median of (winner idScore - best other candidate's idScore). A leak wins only by the local reference-distance difference (margins of a few percent), so a median margin at least this value rebuts the leakage hypothesis and the species skips the --min-genus-uniq-ratio gate. Distribution gates are unaffected. Needs a candidate DB that stores below-tie candidates. 0 disables.",
                 typeid(float),
                 (void *) &uniqGapExempt,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        STRONG_SCORE(STRONG_SCORE_ID,
+                "--strong-score",
+                "filter-candidates: idScore threshold defining a strong top/tie hit (0 = strong gates off)",
+                "filter-candidates: a top/tie member (tie-capped reads included) with idScore at or above this threshold counts as a strong hit for the --min-strong-* gates. 0 disables all strong gates.",
+                typeid(float),
+                (void *) &strongScore,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        MIN_STRONG_LOCI_FRAC(MIN_STRONG_LOCI_FRAC_ID,
+                "--min-strong-loci-frac",
+                "Min. positioned fraction of strong top/tie hits (0 = off)",
+                "filter-candidates: remove a species whose strong top/tie hits (idScore >= --strong-score) carry a genome position at a rate below this. High-scoring matches that land exclusively on non-representative content signal contamination/HGT rather than presence. Judged only with enough strong hits; needs k-mer positions. 0 disables.",
+                typeid(float),
+                (void *) &minStrongLociFrac,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        MIN_STRONG_BREADTH_RATIO(MIN_STRONG_BREADTH_RATIO_ID,
+                "--min-strong-breadth-ratio",
+                "Min. breadth ratio over strong top/tie hits' loci (0 = off)",
+                "filter-candidates: breadth gate (k/E with log10P guard) computed over strong top/tie hits only (idScore >= --strong-score). A false relative keeps broad weak coverage while its strong wins collapse into shared regions. Rescued when the hot-trimmed strong breadth clears --trim-rescue. 0 disables.",
+                typeid(float),
+                (void *) &minStrongBreadthRatio,
+                "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
+        MIN_STRONG_UNIQ_BREADTH_RATIO(MIN_STRONG_UNIQ_BREADTH_RATIO_ID,
+                "--min-strong-uniq-breadth-ratio",
+                "Min. breadth ratio over strong sole-top wins' loci (0 = off)",
+                "filter-candidates: breadth gate (k/E with log10P guard) computed over sole-top wins whose winning idScore is at or above --strong-score. Asks whether the species' decisive exclusive evidence spreads over its genome. Rescued when the hot-trimmed metric clears --trim-rescue. 0 disables.",
+                typeid(float),
+                (void *) &minStrongUniqBreadthRatio,
                 "^0(\\.[0-9]+)?$|^1(\\.0+)?$"),
         MAX_TIE_CREDIT(MAX_TIE_CREDIT_ID,
                 "--max-tie-set",
@@ -1041,6 +1069,10 @@ LocalParameters::LocalParameters() :
     trimRescue = 0.0f;
     uniqSoleExempt = 0.0f;
     uniqGapExempt = 0.0f;
+    strongScore = 0.0f;
+    minStrongLociFrac = 0.0f;
+    minStrongBreadthRatio = 0.0f;
+    minStrongUniqBreadthRatio = 0.0f;
     expTieBreak = 0;
     // Superkingdom taxonomy id
     bacteriaTaxId = 2;
@@ -1294,6 +1326,10 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&TRIM_RESCUE);
     filterCandidates.push_back(&UNIQ_SOLE_EXEMPT);
     filterCandidates.push_back(&UNIQ_GAP_EXEMPT);
+    filterCandidates.push_back(&STRONG_SCORE);
+    filterCandidates.push_back(&MIN_STRONG_LOCI_FRAC);
+    filterCandidates.push_back(&MIN_STRONG_BREADTH_RATIO);
+    filterCandidates.push_back(&MIN_STRONG_UNIQ_BREADTH_RATIO);
     filterCandidates.push_back(&TAXONOMY_PATH);
     filterCandidates.push_back(&MIN_UNIQUE_RATIO);
     
