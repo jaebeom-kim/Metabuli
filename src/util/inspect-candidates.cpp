@@ -93,8 +93,14 @@ struct SpeciesMetrics {
     std::vector<uint32_t> windowReads; // reads per window (trimmed breadth; lazily sized to 256)
     uint32_t uniqueLociReads = 0;    // unique-top reads with a locus
     std::bitset<256> uniqueWindows;  // distinct windows their loci occupy
-    uint32_t strongLociReads = 0;    // strong credited reads with a locus
+    uint32_t strongLociReads = 0;    // strong matches with a locus
     std::bitset<256> strongWindows;  // distinct windows their loci occupy
+    uint64_t strongHits = 0;         // strong matches total (with or without locus)
+    uint32_t strongTieLoci = 0;      // OLD definition: strong AND in the top/tie set, with a locus
+    std::bitset<256> strongTieWindows; // distinct windows those loci occupy
+    uint64_t strongUniqTotal = 0;    // unique-top reads whose winning score is strong
+    uint32_t strongUniqLoci = 0;     // ... of those, with a locus
+    std::bitset<256> strongUniqWindows; // distinct windows those loci occupy
     std::bitset<2048> fineWindows;   // locus >> 5; folded for the 512/1024/2048-window breadth
     std::vector<uint8_t> bins;       // full k-mer position histogram (unified score / adj evenness; lazily sized)
     uint64_t binReads = 0;           // credited reads contributing to bins
@@ -284,6 +290,12 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                     if (doMultiBreadth) {
                         st.fineWindows.set(locus >> 5);
                     }
+                    if (doStrongCov && cand.idScore >= strongThreshold) {
+                        // Old top/tie-restricted strong definition, kept for
+                        // comparison with the all-hits strong columns.
+                        st.strongTieLoci += 1;
+                        st.strongTieWindows.set(locus >> 8);
+                    }
                     if (doTrimBreadth || doAdjEvenness) {
                         if (st.windowReads.empty()) {
                             st.windowReads.resize(256, 0);
@@ -305,9 +317,10 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                 if (cand.idScore < strongThreshold) {
                     break; // candidates are best-first
                 }
+                SpeciesMetrics &st = stats[cand.speciesId];
+                st.strongHits += 1;
                 const uint16_t locus = coverageLocus(cand.kmerPositions);
                 if (locus != 0) {
-                    SpeciesMetrics &st = stats[cand.speciesId];
                     st.strongLociReads += 1;
                     st.strongWindows.set(locus >> 8);
                 }
@@ -337,6 +350,14 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             SpeciesMetrics &topSt = stats[entry.candidates[0].speciesId];
             topSt.uniqueTop += 1;
             topSt.uniqueScoreSum += entry.candidates[0].idScore;
+            if (doStrongCov && entry.candidates[0].idScore >= strongThreshold) {
+                topSt.strongUniqTotal += 1;
+                const uint16_t locus = coverageLocus(entry.candidates[0].kmerPositions);
+                if (locus != 0) {
+                    topSt.strongUniqLoci += 1;
+                    topSt.strongUniqWindows.set(locus >> 8);
+                }
+            }
             if (doUniqGap) {
                 // Runner-up structure of this unique win: the best other
                 // candidate is candidates[1] (lists are best-first).
@@ -387,7 +408,9 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doAvgScore) out << "\tavgScore";
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio\tuniqueAvgScore";
     if (doMacroCov) out << "\tlociReads\tlociFrac\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
-    if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
+    if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll"
+                          "\tstrongLociFrac\tstrongUniqLociFrac\tstrongUniqBreadthRatio"
+                          "\tstrongTieLociReads\tstrongTieWindows\tstrongTieRatio\tstrongTieLog10P\tstrongTieVsAll";
     if (doMultiBreadth) {
         for (const int scale : {512, 1024, 2048}) {
             out << "\twindows" << scale << "\tratio" << scale << "\tlog10P" << scale;
@@ -504,6 +527,47 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                         out << '\t' << strongRatio / allRatio;
                     } else {
                         out << "\t-";
+                    }
+                }
+                // Strong-only fractions and unique-strong breadth.
+                if (st.strongHits > 0) {
+                    out << '\t' << static_cast<double>(st.strongLociReads)
+                                    / static_cast<double>(st.strongHits);
+                } else {
+                    out << "\t-";
+                }
+                if (st.strongUniqTotal > 0) {
+                    out << '\t' << static_cast<double>(st.strongUniqLoci)
+                                    / static_cast<double>(st.strongUniqTotal);
+                } else {
+                    out << "\t-";
+                }
+                if (evaluable && st.strongUniqLoci > 0) {
+                    const int windowCnt = genomeWindowCount(gsIt->second);
+                    out << '\t' << breadthRatio(windowCnt,
+                                                 static_cast<int>(st.strongUniqWindows.count()),
+                                                 st.strongUniqLoci);
+                } else {
+                    out << "\t-";
+                }
+                // Old top/tie-restricted strong columns (strong AND in the
+                // tie set), alongside the all-hits strong columns above.
+                {
+                    const uint32_t tn = st.strongTieLoci;
+                    const int tk = static_cast<int>(st.strongTieWindows.count());
+                    if (!evaluable || tn == 0) {
+                        out << '\t' << tn << '\t' << tk << "\t-\t-\t-";
+                    } else {
+                        const int windowCnt = genomeWindowCount(gsIt->second);
+                        const double tieRatioVal = breadthRatio(windowCnt, tk, tn);
+                        out << '\t' << tn << '\t' << tk
+                            << '\t' << tieRatioVal
+                            << '\t' << (windowCnt >= 2 ? breadthLog10P(windowCnt, tk, tn) : 0.0);
+                        if (allRatio > 0.0 && tieRatioVal >= 0.0) {
+                            out << '\t' << tieRatioVal / allRatio;
+                        } else {
+                            out << "\t-";
+                        }
                     }
                 }
             }
