@@ -386,7 +386,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     out << "species\tname\treads";
     if (doAvgScore) out << "\tavgScore";
     if (doUniqueRatio) out << "\tuniqueTop\tuniqueRatio\tuniqueAvgScore";
-    if (doMacroCov) out << "\tlociReads\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
+    if (doMacroCov) out << "\tlociReads\tlociFrac\twindows\tgenomeWindows\texpectedWindows\tmacroCov\tratio\tlog10P";
     if (doStrongCov) out << "\tstrongLociReads\tstrongWindows\tstrongExpected\tstrongRatio\tstrongLog10P\tstrongVsAll";
     if (doMultiBreadth) {
         for (const int scale : {512, 1024, 2048}) {
@@ -396,7 +396,7 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
     if (doUnifiedScore) out << "\tunifiedScore";
     if (doTrimBreadth) out << "\thotWindows\thotFrac\ttrimmedRatio\ttrimmedLog10P\ttrimmedEvenness"
                               "\ttrimmedUniqRatio\ttrimmedUniqEvenness";
-    if (doUniqueBreadth) out << "\tuniqLociReads\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
+    if (doUniqueBreadth) out << "\tuniqLociReads\tuniqLociFrac\tuniqWindows\tuniqBreadthRatio\tuniqLog10P";
     if (doWindowRuns) out << "\twindowRuns\trunsZ\tuniqWindowRuns\tuniqRunsZ";
     if (doUniqGap) out << "\tuniqSoleFrac\tuniqGapMed\tuniqGapQ25";
 
@@ -459,15 +459,28 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
             const int k = static_cast<int>(st.windows.count());
             const bool evaluable = !(gsIt == sp2genomeSize.end() || gsIt->second == 0 || n == 0);
             double allRatio = -1.0; // all-read occupancy ratio; baseline for strongVsAll
+            // Positioned fraction of the credited population (lociReads and
+            // tieAwareReads both include tie-capped reads).
+            const auto emitLociFrac = [&]() {
+                if (st.tieAwareReads > 0) {
+                    out << '\t' << static_cast<double>(n) / static_cast<double>(st.tieAwareReads);
+                } else {
+                    out << "\t-";
+                }
+            };
             if (!evaluable) {
                 // No genome size or no loci: occupancy is not evaluable.
-                out << '\t' << n << '\t' << k << "\t-\t-\t-\t-\t-";
+                out << '\t' << n;
+                emitLociFrac();
+                out << '\t' << k << "\t-\t-\t-\t-\t-";
             } else {
                 const int windowCnt = genomeWindowCount(gsIt->second);
                 const double W = static_cast<double>(windowCnt);
                 const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(n)));
                 allRatio = E > 0.0 ? static_cast<double>(k) / E : 0.0;
-                out << '\t' << n << '\t' << k << '\t' << windowCnt
+                out << '\t' << n;
+                emitLociFrac();
+                out << '\t' << k << '\t' << windowCnt
                     << '\t' << E
                     << '\t' << static_cast<double>(k) / W
                     << '\t' << allRatio
@@ -653,12 +666,24 @@ int inspectCandidates(int argc, const char **argv, const Command &command) {
                                       ? genomeWindowCount(gsIt->second) : 0;
             const uint32_t un = st.uniqueLociReads;
             const int uk = static_cast<int>(st.uniqueWindows.count());
+            // Positioned fraction of unique-top reads.
+            const auto emitUniqLociFrac = [&]() {
+                if (st.uniqueTop > 0) {
+                    out << '\t' << static_cast<double>(un) / static_cast<double>(st.uniqueTop);
+                } else {
+                    out << "\t-";
+                }
+            };
             if (un == 0 || windowCnt < 2) {
-                out << '\t' << un << '\t' << uk << "\t-\t-";
+                out << '\t' << un;
+                emitUniqLociFrac();
+                out << '\t' << uk << "\t-\t-";
             } else {
                 const double W = static_cast<double>(windowCnt);
                 const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(un)));
-                out << '\t' << un << '\t' << uk
+                out << '\t' << un;
+                emitUniqLociFrac();
+                out << '\t' << uk
                     << '\t' << (E > 0.0 ? static_cast<double>(uk) / E : 0.0)
                     << '\t' << breadthLog10P(windowCnt, uk, un);
             }
