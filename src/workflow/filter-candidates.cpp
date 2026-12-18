@@ -144,20 +144,7 @@ public:
                 }
                 break;
             }
-            // Phase 2: the genus-relative gate fires BEFORE the uniqueness
-            // gates. Judged early it can only under-remove (the genus
-            // champion's unique count is suppressed too, so ratios run high),
-            // and the loop catches stragglers later; the uniqueness gates
-            // judged early OVER-remove (a species' unique ratio is suppressed
-            // while its genus-mates still hold its reads in ties), and
-            // removals are irreversible. Killing satellites first releases
-            // their reads and rehabilitates the suppressed real species.
-            if (par.minGenusUniqRatio > 0.0f && applyGenusUniqGate()) {
-                ++genusUniqRounds;
-                continue;
-            }
-            // Phase 3: uniqueness gates, judged on assignments where the
-            // genus gate has already had its pass.
+            // Phase 2: uniqueness gates, judged on the converged assignment.
             if (applyUniquenessGates()) {
                 ++uniquenessRounds;
                 continue;
@@ -166,6 +153,12 @@ public:
                  || (par.strongScore > 0.0f && par.minStrongUniqBreadthRatio > 0.0f))
                 && applyUniqueDistributionGates()) {
                 ++uniqEvennessRounds;
+                continue;
+            }
+            // Phase 3: genus-relative uniqueness, judged when everything else
+            // has converged (unique sets are at their fullest).
+            if (par.minGenusUniqRatio > 0.0f && applyGenusUniqGate()) {
+                ++genusUniqRounds;
                 continue;
             }
             break;
@@ -570,8 +563,7 @@ private:
         }
     }
 
-    // Genus-relative uniqueness gate (fires before the uniqueness gates; see
-    // run()). A reference-vs-strain shadow of
+    // Phase-3 gate: genus-relative uniqueness. A reference-vs-strain shadow of
     // a dominant relative collects genome-wide sole-top reads (wherever its
     // reference is locally closer to the sample's strain than the real
     // species' reference), so it passes every absolute gate -- but its unique
