@@ -557,9 +557,15 @@ void TaxonomyWrapper::renumberWritableFirst(const std::unordered_set<TaxID> & wr
     }
     std::copy(newI2O.begin(), newI2O.end(), internal2orgTaxId);
 
-    // Remap the cached Eukaryota ID (not serialized, but used during build).
+    // Remap the cached clade-root IDs (not serialized, but used during build:
+    // the eukaryote/prokaryote contig-length filters and --gv-bins). A stale
+    // virusTaxID points at an arbitrary node after the permutation, which made
+    // the prokaryote filter silently drop small viral genomes.
     if (eukaryotaTaxID > 0 && eukaryotaTaxID <= maxTaxID) {
         eukaryotaTaxID = perm[eukaryotaTaxID];
+    }
+    if (virusTaxID > 0 && virusTaxID <= maxTaxID) {
+        virusTaxID = perm[virusTaxID];
     }
 
     writableMaxTaxID = writableMax;

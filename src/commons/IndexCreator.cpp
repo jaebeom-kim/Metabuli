@@ -45,6 +45,22 @@ IndexCreator::IndexCreator(
     int kmerFormat) 
     : par(par), taxonomy(taxonomy), kmerFormat(kmerFormat) 
 {
+    // Contig-length filters depend on clade-root resolution; make failures
+    // visible instead of silently mis-scoping the filter.
+    if (par.minEukContigLen > 0 && taxonomy->getEukaryotaTaxID() == 0) {
+        std::cout << "Warning: --min-euk-contig-len is set but no 'Eukaryota' node was found "
+                     "in the taxonomy; the eukaryote contig filter is disabled." << std::endl;
+    }
+    if (par.minProkContigLen > 0) {
+        if (taxonomy->getVirusTaxID() == 0) {
+            std::cout << "Warning: --min-prok-contig-len is set but no 'Viruses' node was found "
+                         "in the taxonomy; the prokaryote contig filter is DISABLED to avoid "
+                         "dropping small viral genomes." << std::endl;
+        } else {
+            std::cout << "Prokaryote contig filter: < " << par.minProkContigLen
+                      << " bp dropped (Eukaryota/Viruses exempt; 'plasmid' headers exempt)." << std::endl;
+        }
+    }
     dbDir = par.filenames[0];
     fnaListFileName = par.filenames[1];
     if (par.filenames.size() >= 3) {
@@ -1545,14 +1561,18 @@ bool IndexCreator::extractKmerFromSixFrames(
                 size_t idx = 0;
                 // Optionally drop short scaffolds/contigs (often contamination):
                 // --min-euk-contig-len for species under Eukaryota,
-                // --min-prok-contig-len for the rest except Viruses.
+                // --min-prok-contig-len for non-eukaryotes that are confirmed
+                // NOT under Viruses. Fail-safe: if the taxonomy has no
+                // resolvable Viruses root, the prok filter is skipped entirely
+                // (applying it blindly would silently drop every small viral
+                // genome).
                 uint64_t minContigLen = 0;
                 if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
                     const TaxID eukId = taxonomy->getEukaryotaTaxID();
                     const TaxID virusId = taxonomy->getVirusTaxID();
                     if (eukId != 0 && taxonomy->IsAncestor(eukId, accessionBatches[batchIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minEukContigLen);
-                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
+                    } else if (virusId != 0 && !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minProkContigLen);
                     }
                 }
@@ -1766,14 +1786,18 @@ size_t IndexCreator::fillTargetKmerBufferWithPos(
                 
                 // Optionally drop short scaffolds/contigs (often contamination):
                 // --min-euk-contig-len for species under Eukaryota,
-                // --min-prok-contig-len for the rest except Viruses.
+                // --min-prok-contig-len for non-eukaryotes that are confirmed
+                // NOT under Viruses. Fail-safe: if the taxonomy has no
+                // resolvable Viruses root, the prok filter is skipped entirely
+                // (applying it blindly would silently drop every small viral
+                // genome).
                 uint64_t minContigLen = 0;
                 if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
                     const TaxID eukId = taxonomy->getEukaryotaTaxID();
                     const TaxID virusId = taxonomy->getVirusTaxID();
                     if (eukId != 0 && taxonomy->IsAncestor(eukId, spBatches[spIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minEukContigLen);
-                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, spBatches[spIdx].speciesID)) {
+                    } else if (virusId != 0 && !taxonomy->IsAncestor(virusId, spBatches[spIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minProkContigLen);
                     }
                 }
@@ -2170,14 +2194,18 @@ size_t IndexCreator::fillTargetKmerBuffer(Buffer<Kmer> &kmerBuffer,
                 size_t idx = 0;
                 // Optionally drop short scaffolds/contigs (often contamination):
                 // --min-euk-contig-len for species under Eukaryota,
-                // --min-prok-contig-len for the rest except Viruses.
+                // --min-prok-contig-len for non-eukaryotes that are confirmed
+                // NOT under Viruses. Fail-safe: if the taxonomy has no
+                // resolvable Viruses root, the prok filter is skipped entirely
+                // (applying it blindly would silently drop every small viral
+                // genome).
                 uint64_t minContigLen = 0;
                 if (par.minEukContigLen > 0 || par.minProkContigLen > 0) {
                     const TaxID eukId = taxonomy->getEukaryotaTaxID();
                     const TaxID virusId = taxonomy->getVirusTaxID();
                     if (eukId != 0 && taxonomy->IsAncestor(eukId, accessionBatches[batchIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minEukContigLen);
-                    } else if (virusId == 0 || !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
+                    } else if (virusId != 0 && !taxonomy->IsAncestor(virusId, accessionBatches[batchIdx].speciesID)) {
                         minContigLen = static_cast<uint64_t>(par.minProkContigLen);
                     }
                 }
