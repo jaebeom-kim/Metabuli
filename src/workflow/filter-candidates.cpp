@@ -474,7 +474,14 @@ private:
         {
             std::vector<std::pair<TaxID, NodeStat>> rows;
             for (const auto &kv : nodes) {
-                if (kv.second.bait >= minReads) rows.emplace_back(kv.first, kv.second);
+                // Bait-suspect nodes AND clean nodes with real attributed mass:
+                // the clean ones are the baseline a --bait-frac threshold is
+                // calibrated against, and a node whose junk evades the bait
+                // signature (e.g. positioned after a representative change)
+                // still shows up with its composition.
+                if (kv.second.bait >= minReads || kv.second.total >= minReads) {
+                    rows.emplace_back(kv.first, kv.second);
+                }
             }
             const auto uniqFrac = [](const NodeStat &ns) {
                 return ns.uniqTot > 0
