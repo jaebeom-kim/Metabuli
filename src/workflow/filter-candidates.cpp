@@ -53,6 +53,26 @@ constexpr double BREADTH_LOG10P_GUARD = -4.0;
 // holds at least this many unique-top reads (the ratio is noise below that).
 constexpr uint64_t GENUS_ANCHOR_MIN_UNIQ = 50;
 
+// Dominant below-species taxon of a candidate's matched k-mer counts, or 0
+// when the species-level count dominates (the read is not attributable to one
+// assembly's exclusive content). Bait content lives in a single strain /
+// subspecies / no-rank assembly, so its reads' taxCnt concentrates there;
+// taxCnt is stored sorted by TaxID, so ties resolve to the smallest ID
+// deterministically.
+TaxID baitSubTaxOf(const SpeciesCandidate &c) {
+    uint32_t spCnt = 0, bestCnt = 0;
+    TaxID best = 0;
+    for (const auto &tc : c.taxCnt) {
+        if (tc.first == c.speciesId) {
+            spCnt = tc.second;
+        } else if (tc.second > bestCnt) {
+            bestCnt = tc.second;
+            best = tc.first;
+        }
+    }
+    return bestCnt > spCnt ? best : 0;
+}
+
 // Number of distinct species in a read's tie set: the top candidate plus any
 // candidate within its tie margin. Mirrors chooseBestTaxonFromCandidates
 // (score-dependent margin), so we can predict whether classify-candidates
@@ -123,7 +143,17 @@ public:
           logMaxE(useEvalue ? static_cast<float>(std::log(par.maxEValue)) : 0.0f),
           tieCap(par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit)) {
         loadHits(sp2genomeSize);
+        if (par.baitFilter != 0) {
+            applyBaitFilter(taxonomy);
+        }
+        hitSubTax.clear();
+        hitSubTax.shrink_to_fit();
         buildGenusMap(taxonomy);
+    }
+
+    // Flagged below-species bait nodes, for the output-writing pass.
+    std::unordered_set<TaxID> takeBaitNodes() {
+        return std::move(baitTaxa);
     }
 
     std::unordered_set<TaxID> run() {
@@ -199,6 +229,7 @@ private:
             TaxID sp;
             float score;
             uint16_t locus;
+            TaxID subTax; // dominant below-species taxon (bait filter only, else 0)
         };
         constexpr size_t CHUNK = 8192;
         const size_t chunkCnt = (entryCount + CHUNK - 1) / CHUNK;
@@ -232,7 +263,9 @@ private:
                         }
                         const uint16_t locus = coverageLocus(candidate.kmerPositions);
                         anyPositions = anyPositions || (locus != 0);
-                        out.push_back({candidate.speciesId, candidate.idScore, locus});
+                        const TaxID subTax =
+                            par.baitFilter != 0 ? baitSubTaxOf(candidate) : 0;
+                        out.push_back({candidate.speciesId, candidate.idScore, locus, subTax});
                         ++cnt;
                     }
                     readOffset[i + 1] = cnt;
@@ -258,13 +291,20 @@ private:
             readOffset[i + 1] += readOffset[i];
         }
         hits.resize(readOffset[entryCount]);
+        if (par.baitFilter != 0) {
+            hitSubTax.resize(hits.size());
+        }
 #ifdef OPENMP
 #pragma omp parallel for schedule(dynamic, 8)
 #endif
         for (size_t c = 0; c < chunkCnt; ++c) {
-            Hit *dst = hits.data() + readOffset[c * CHUNK];
+            size_t pos = readOffset[c * CHUNK];
             for (const RawHit &h : chunkHits[c]) {
-                *dst++ = {spIndex.find(h.sp)->second, h.score, h.locus};
+                hits[pos] = {spIndex.find(h.sp)->second, h.score, h.locus};
+                if (par.baitFilter != 0) {
+                    hitSubTax[pos] = h.subTax;
+                }
+                ++pos;
             }
             chunkHits[c].clear();
             chunkHits[c].shrink_to_fit();
@@ -289,6 +329,155 @@ private:
             std::cout << "Note: --min-loci-frac ignored (candidate DB carries no k-mer positions)." << std::endl;
         }
         loadSec = secondsSince(t0);
+    }
+
+    // Strain-bait filter (--bait-filter), run once before any gating. Bait =
+    // non-representative content of one below-species assembly (contamination
+    // or a mobile element) that attracts foreign reads as positionless
+    // low-score credits. Those credits inflate the species' read count and
+    // especially its uniqueness (bait matches are unique by construction), so
+    // they must leave the evidence BEFORE the gates judge it.
+    //
+    //   1. Trend: credit each read (same top/tie walk as creditOne, everyone
+    //      alive); attribute each credited hit to its candidate's dominant
+    //      below-species taxon (subTax). Per node: total attributed reads and
+    //      bait-suspect reads (positionless AND idScore < --bait-score).
+    //   2. Flag nodes with >= --bait-min-reads bait reads making up
+    //      >= --bait-frac of their attributed reads. A genuinely present
+    //      strain's exclusive content is matched near-perfectly, so its bait
+    //      fraction stays low; a bait node's attracted reads are mostly
+    //      low-score.
+    //   3. Drop every hit matching (positionless AND score < --bait-score AND
+    //      subTax flagged) from the CSR -- all later crediting, uniqueness,
+    //      and distribution stats run on the cleaned evidence. The output
+    //      writer drops the same candidates from the written DB.
+    //
+    // Flags are computed once and frozen: they are a property of the DB
+    // content, and re-evaluating them per fixpoint round could oscillate.
+    void applyBaitFilter(const TaxonomyWrapper *taxonomy) {
+        if (!hasPositions) {
+            std::cout << "Note: --bait-filter ignored (candidate DB carries no k-mer positions)."
+                      << std::endl;
+            return;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+
+        // 1. Per-node trend over credited (top/tie) hits.
+        struct NodeStat {
+            uint64_t total = 0;
+            uint64_t bait = 0;
+        };
+        using NodeMap = std::unordered_map<TaxID, NodeStat>;
+#ifdef OPENMP
+        const int threadCnt = omp_get_max_threads();
+#else
+        const int threadCnt = 1;
+#endif
+        std::vector<NodeMap> locals(threadCnt);
+#ifdef OPENMP
+#pragma omp parallel
+#endif
+        {
+            int threadIdx = 0;
+#ifdef OPENMP
+            threadIdx = omp_get_thread_num();
+#endif
+            NodeMap &mine = locals[threadIdx];
+#ifdef OPENMP
+#pragma omp for schedule(dynamic, 4096)
+#endif
+            for (size_t i = 0; i < entryCount; ++i) {
+                const uint64_t begin = readOffset[i];
+                const uint64_t end = readOffset[i + 1];
+                if (begin == end) continue;
+                const float tieThreshold =
+                    hits[begin].score * tieMarginFactor(hits[begin].score, par.tieRatio);
+                uint64_t last = begin + 1;
+                while (last < end && hits[last].score > tieThreshold) ++last;
+                if (tieCap > 0 && last - begin > tieCap) continue; // conserved-region read
+                for (uint64_t idx = begin; idx < last; ++idx) {
+                    const TaxID st = hitSubTax[idx];
+                    if (st == 0) continue;
+                    NodeStat &ns = mine[st];
+                    ++ns.total;
+                    if (hits[idx].locus == 0 && hits[idx].score < par.baitScore) ++ns.bait;
+                }
+            }
+        }
+        NodeMap nodes;
+        for (const NodeMap &m : locals) {
+            for (const auto &kv : m) {
+                NodeStat &ns = nodes[kv.first];
+                ns.total += kv.second.total;
+                ns.bait += kv.second.bait;
+            }
+        }
+
+        // 2. Flag.
+        const uint64_t minReads = static_cast<uint64_t>(std::max(par.baitMinReads, 0));
+        for (const auto &kv : nodes) {
+            if (kv.second.bait >= minReads
+                && static_cast<double>(kv.second.bait)
+                       >= static_cast<double>(par.baitFrac) * static_cast<double>(kv.second.total)) {
+                baitTaxa.insert(kv.first);
+            }
+        }
+
+        // 3. Drop flagged bait hits in place (stable, so hit order and the
+        //    best-first invariant are preserved).
+        uint64_t oldStart = 0;
+        size_t w = 0;
+        for (size_t i = 0; i < entryCount; ++i) {
+            const uint64_t oldEnd = readOffset[i + 1];
+            for (uint64_t idx = oldStart; idx < oldEnd; ++idx) {
+                if (hits[idx].locus == 0 && hits[idx].score < par.baitScore
+                    && baitTaxa.count(hitSubTax[idx]) != 0) {
+                    continue;
+                }
+                hits[w++] = hits[idx];
+            }
+            oldStart = oldEnd;
+            readOffset[i + 1] = w;
+        }
+        baitHitsDropped = hits.size() - w;
+        hits.resize(w);
+
+        // Report the flagged nodes (build-side action list), heaviest first.
+        std::vector<std::pair<TaxID, NodeStat>> flagged;
+        for (const TaxID t : baitTaxa) {
+            flagged.emplace_back(t, nodes[t]);
+        }
+        std::sort(flagged.begin(), flagged.end(),
+                  [](const std::pair<TaxID, NodeStat> &a, const std::pair<TaxID, NodeStat> &b) {
+                      return a.second.bait != b.second.bait ? a.second.bait > b.second.bait
+                                                            : a.first < b.first;
+                  });
+        std::cout << "Bait filter: flagged " << flagged.size() << " below-species nodes, dropped "
+                  << baitHitsDropped << " bait hits (score < " << par.baitScore
+                  << ", frac >= " << par.baitFrac << ", reads >= " << minReads << ")" << std::endl;
+        if (!flagged.empty()) {
+            std::cout << "taxID\tbaitReads\tattributedReads\tbaitFrac\trank\tname" << std::endl;
+            for (size_t r = 0; r < flagged.size() && r < MAX_REPORT_ROWS; ++r) {
+                const TaxID t = flagged[r].first;
+                const NodeStat &ns = flagged[r].second;
+                std::cout << t << '\t' << ns.bait << '\t' << ns.total << '\t'
+                          << static_cast<double>(ns.bait) / static_cast<double>(ns.total);
+                const TaxonNode *node =
+                    taxonomy != nullptr ? taxonomy->taxonNode(t, false) : nullptr;
+                if (node != nullptr) {
+                    std::cout << '\t' << taxonomy->getString(node->rankIdx)
+                              << '\t' << taxonomy->getString(node->nameIdx);
+                } else {
+                    std::cout << "\t-\t-";
+                }
+                std::cout << std::endl;
+            }
+            if (flagged.size() > MAX_REPORT_ROWS) {
+                std::cout << "... (" << (flagged.size() - MAX_REPORT_ROWS)
+                          << " more flagged nodes)" << std::endl;
+            }
+        }
+        baitSec = secondsSince(t0);
     }
 
     // Per-round crediting stats. Everything is an integer or a bitset (scores
@@ -969,9 +1158,15 @@ private:
             if (alive[s]) survivors.push_back(s);
         }
         std::cout << "Species kept                : " << survivors.size() << std::endl;
+        if (par.baitFilter != 0) {
+            std::cout << "Bait nodes flagged          : " << baitTaxa.size()
+                      << " (hits dropped: " << baitHitsDropped << ")" << std::endl;
+        }
         std::cout << "Gating time            : load " << loadSec
                   << " s, crediting " << creditSec
-                  << " s, distribution stats " << distStatSec << " s" << std::endl;
+                  << " s, distribution stats " << distStatSec
+                  << (par.baitFilter != 0 ? " s, bait " + std::to_string(baitSec) : "")
+                  << " s" << std::endl;
 
         // Per-species report of survivors under the final assignment.
         std::sort(survivors.begin(), survivors.end(), [this](uint32_t a, uint32_t b) {
@@ -1008,6 +1203,12 @@ private:
     // Per-read candidate hits, best-first, as one flat CSR array.
     std::vector<Hit> hits;
     std::vector<uint64_t> readOffset; // entryCount + 1 offsets into hits
+    // Bait filter state. hitSubTax parallels `hits` during construction only
+    // (freed once the bait pass is done); baitTaxa holds the frozen flags.
+    std::vector<TaxID> hitSubTax;
+    std::unordered_set<TaxID> baitTaxa;
+    size_t baitHitsDropped = 0;
+    double baitSec = 0.0;
 
     // Species tables (dense index <-> TaxID).
     std::unordered_map<TaxID, uint32_t> spIndex;
@@ -1129,13 +1330,19 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 
     // --- Decide which species to keep ---
     const std::unordered_map<TaxID, uint64_t> sp2genomeSize = loadSpeciesGenomeSizes(dbDir);
-    // The genus-relative gate needs species -> genus; load the taxonomy only then.
+    // The genus-relative gate needs species -> genus (and the bait report wants
+    // node names/ranks); load the taxonomy only then.
     std::unique_ptr<TaxonomyWrapper> taxonomy;
-    if (par.minGenusUniqRatio > 0.0f) {
+    if (par.minGenusUniqRatio > 0.0f || par.baitFilter != 0) {
         taxonomy.reset(loadTaxonomy(dbDir, par.taxonomyPath));
     }
-    const std::unordered_set<TaxID> keptSpecies =
-        SpeciesFilter(reader, sp2genomeSize, par, taxonomy.get()).run();
+    std::unordered_set<TaxID> keptSpecies;
+    std::unordered_set<TaxID> baitTaxa;
+    {
+        SpeciesFilter filter(reader, sp2genomeSize, par, taxonomy.get());
+        keptSpecies = filter.run();
+        baitTaxa = filter.takeBaitNodes();
+    }
 
     // --- Pass 2: write the filtered candidate DB ---
     CandidateDBWriter writer(outputDb, static_cast<unsigned int>(threadCount), 0);
@@ -1151,6 +1358,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 
     std::atomic<size_t> keptCandidateCnt{0};
     std::atomic<size_t> removedCandidateCnt{0};
+    std::atomic<size_t> baitCandidateCnt{0};  // dropped by the bait predicate
     std::atomic<size_t> resolvedQueryCnt{0};  // >=1 kept candidate -> resolves among kept
     std::atomic<size_t> rescuedQueryCnt{0};   // all removed but kept at higher-rank LCA
     std::atomic<size_t> discardedQueryCnt{0}; // all removed, no fallback -> unclassified
@@ -1158,8 +1366,8 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
     if (entryCount > 0) {
 #ifdef OPENMP
 #pragma omp parallel default(none) shared(par, reader, writer, entryCount, keptSpecies, \
-        keptCandidateCnt, removedCandidateCnt, resolvedQueryCnt, rescuedQueryCnt, \
-        discardedQueryCnt, useEvalue, logMaxE)
+        keptCandidateCnt, removedCandidateCnt, baitCandidateCnt, resolvedQueryCnt, \
+        rescuedQueryCnt, discardedQueryCnt, useEvalue, logMaxE, baitTaxa)
 #endif
         {
             int threadIdx = 0;
@@ -1167,8 +1375,17 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
             threadIdx = omp_get_thread_num();
 #endif
             CandidateDBEntry entry;
-            size_t keptLocal = 0, removedLocal = 0;
+            size_t keptLocal = 0, removedLocal = 0, baitLocal = 0;
             size_t resolvedLocal = 0, rescuedLocal = 0, discardedLocal = 0;
+
+            // Same bait predicate the gating phase removed from its evidence:
+            // flagged candidates leave the written DB too, so a read whose only
+            // candidate was bait comes out unclassified and a read with
+            // alternatives resolves among them.
+            const auto isBait = [&](const SpeciesCandidate &c) {
+                return c.idScore < par.baitScore && coverageLocus(c.kmerPositions) == 0
+                       && baitTaxa.count(baitSubTaxOf(c)) != 0;
+            };
 
             // Same per-candidate cut the gating phase used (--min-score + E-value),
             // so the written DB holds exactly the candidates that were judged.
@@ -1182,6 +1399,14 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
             for (size_t i = 0; i < entryCount; ++i) {
                 if (!reader.getByIndex(i, entry, threadIdx)) {
                     continue;
+                }
+
+                if (!baitTaxa.empty()) {
+                    const size_t before = entry.candidates.size();
+                    entry.candidates.erase(
+                        std::remove_if(entry.candidates.begin(), entry.candidates.end(), isBait),
+                        entry.candidates.end());
+                    baitLocal += before - entry.candidates.size();
                 }
 
                 // Rebuild a Query so we can reuse CandidateDBWriter's serializer.
@@ -1237,6 +1462,7 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 
             keptCandidateCnt += keptLocal;
             removedCandidateCnt += removedLocal;
+            baitCandidateCnt += baitLocal;
             resolvedQueryCnt += resolvedLocal;
             rescuedQueryCnt += rescuedLocal;
             discardedQueryCnt += discardedLocal;
@@ -1248,6 +1474,9 @@ int filterCandidates(int argc, const char **argv, const Command &command) {
 
     std::cout << "Candidates kept        : " << keptCandidateCnt.load() << std::endl;
     std::cout << "Candidates removed     : " << removedCandidateCnt.load() << std::endl;
+    if (par.baitFilter != 0) {
+        std::cout << "Candidates removed (bait): " << baitCandidateCnt.load() << std::endl;
+    }
     std::cout << "Reads resolved to kept : " << resolvedQueryCnt.load() << std::endl;
     std::cout << "Reads kept at LCA      : " << rescuedQueryCnt.load()
               << (par.dropEmptied != 0 ? " (disabled by --drop-emptied)" : " (>=2 tied removed species)") << std::endl;

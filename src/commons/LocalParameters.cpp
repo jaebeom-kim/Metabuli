@@ -447,6 +447,34 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &minGenusUniqRatio,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        BAIT_FILTER(BAIT_FILTER_ID,
+                "--bait-filter",
+                "Flag below-species bait nodes and drop their positionless low-score credits (0 = off)",
+                "filter-candidates: strain-bait filter. Non-representative content of a strain/subspecies assembly (contamination or mobile elements) attracts foreign reads as positionless low-score credits, inflating the species' read count and ESPECIALLY its uniqueness (bait matches are unique by construction). Before gating, reads credited as (positionless AND idScore < --bait-score) are attributed to the dominant below-species taxon of their candidate's k-mer counts; a node receiving >= --bait-min-reads such reads that make up >= --bait-frac of all reads attributed to it is flagged (any rank below species: strain, subspecies, no rank). Flagged nodes' bait credits are removed from the gating evidence and from the written DB, so reads whose only candidate was bait come out unclassified and reads with alternatives resolve among them. Requires a candidate DB with k-mer positions. 0 disables.",
+                typeid(int),
+                (void *) &baitFilter,
+                "^[0-1]$"),
+        BAIT_SCORE(BAIT_SCORE_ID,
+                "--bait-score",
+                "A positionless credit below this idScore is bait-suspect (trend and removal threshold)",
+                "filter-candidates: idScore threshold of the bait signature. Genuine strain-specific content of a present organism is matched near-perfectly (idScore ~1), while foreign reads land on bait content at the contaminant's divergence (~0.7-0.9); positionless credits below this score count toward a node's bait trend and are removed when the node is flagged.",
+                typeid(float),
+                (void *) &baitScore,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        BAIT_MIN_READS(BAIT_MIN_READS_ID,
+                "--bait-min-reads",
+                "Min. bait-suspect reads attributed to a below-species node before it can be flagged",
+                "filter-candidates: absolute evidence floor for the bait trend; nodes with fewer bait-suspect reads are never flagged (the fraction is noise on thin evidence).",
+                typeid(int),
+                (void *) &baitMinReads,
+                "^[0-9]+$"),
+        BAIT_FRAC(BAIT_FRAC_ID,
+                "--bait-frac",
+                "Flag a node when bait-suspect reads are at least this fraction of its attributed reads",
+                "filter-candidates: trend threshold. A bait node's attracted reads are mostly low-score and positionless, while a genuinely present strain's below-species reads are matched near-perfectly, so its bait fraction stays low.",
+                typeid(float),
+                (void *) &baitFrac,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MULTI_BREADTH(MULTI_BREADTH_ID,
                 "--multi-breadth",
                 "inspect-candidates: add breadth ratio/log10P columns at 512/1024/2048 windows (0 = off)",
@@ -1062,6 +1090,10 @@ LocalParameters::LocalParameters() :
     minUniqAdjEvenness = 0.0f;
     minUniqueBreadthRatio = 0.0f;
     minGenusUniqRatio = 0.0f;
+    baitFilter = 0;
+    baitScore = 0.9f;
+    baitMinReads = 10;
+    baitFrac = 0.5f;
     multiBreadth = 0;
     windowRuns = 0;
     uniqGap = 0;
@@ -1322,6 +1354,10 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&MIN_UNIQ_ADJ_EVENNESS);    
     filterCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
     filterCandidates.push_back(&MIN_GENUS_UNIQ_RATIO);
+    filterCandidates.push_back(&BAIT_FILTER);
+    filterCandidates.push_back(&BAIT_SCORE);
+    filterCandidates.push_back(&BAIT_MIN_READS);
+    filterCandidates.push_back(&BAIT_FRAC);
     filterCandidates.push_back(&TRIM_BREADTH);
     filterCandidates.push_back(&TRIM_RESCUE);
     filterCandidates.push_back(&UNIQ_SOLE_EXEMPT);

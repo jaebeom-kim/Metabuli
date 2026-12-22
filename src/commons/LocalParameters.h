@@ -131,6 +131,10 @@ public:
     PARAMETER(MIN_UNIQUE_AVG_SCORE)
     PARAMETER(MIN_UNIQUE_BREADTH_RATIO)
     PARAMETER(MIN_GENUS_UNIQ_RATIO)
+    PARAMETER(BAIT_FILTER)
+    PARAMETER(BAIT_SCORE)
+    PARAMETER(BAIT_MIN_READS)
+    PARAMETER(BAIT_FRAC)
     PARAMETER(MULTI_BREADTH)
     PARAMETER(WINDOW_RUNS)
     PARAMETER(UNIQ_GAP)
@@ -304,6 +308,10 @@ public:
     float minUniqueAvgScore; // filter-candidates: min mean idScore of unique-top reads (anchor quality; 0 = disabled; species with no unique reads are not evaluable)
     float minUniqueBreadthRatio; // filter-candidates: min k/E window breadth of unique-top reads (0 = disabled; guarded by log10P < -4)
     float minGenusUniqRatio;     // filter-candidates: remove a species whose unique-top reads are below this fraction of its genus' best (0 = disabled)
+    int baitFilter;              // filter-candidates: 1 = flag below-species bait nodes (contamination/mobile-element content attracting foreign reads) and drop their positionless low-score credits from the evidence and the output DB (0 = off)
+    float baitScore;             // filter-candidates: a positionless credit below this idScore is bait-suspect (trend and removal use the same threshold)
+    int baitMinReads;            // filter-candidates: min bait-suspect reads attributed to a below-species node before it can be flagged
+    float baitFrac;              // filter-candidates: flag a below-species node when bait-suspect reads are at least this fraction of all reads attributed to it
     int multiBreadth;            // inspect-candidates: add breadth columns at 512/1024/2048 windows (0 = off)
     int windowRuns;              // inspect-candidates: report runs (contiguous occupied-window blocks) and their z-score vs random placement, credited and unique (0 = off)
     int uniqGap;                 // inspect-candidates: report the runner-up score-gap structure of unique-top reads (uniqSoleFrac, uniqGapMed, uniqGapQ25; 0 = off)
