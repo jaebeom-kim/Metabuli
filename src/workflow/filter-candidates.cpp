@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -362,10 +363,17 @@ private:
         }
         const auto t0 = std::chrono::steady_clock::now();
 
-        // 1. Per-node trend over credited (top/tie) hits.
+        // 1. Per-node trend over credited (top/tie) hits. Beyond the flag
+        //    inputs (total/bait), the composition fields break the attributed
+        //    mass down for threshold calibration in the .bait.tsv dump.
         struct NodeStat {
             uint64_t total = 0;
-            uint64_t bait = 0;
+            uint64_t bait = 0;         // positionless, score < --bait-score
+            uint64_t baitLow = 0;      // ... of those, score < 0.5 (junk tier)
+            uint64_t cleanPosless = 0; // positionless, score >= --bait-score
+            uint64_t positioned = 0;   // locus != 0, any score
+            uint64_t uniqTot = 0;      // attributed hits on species-sole-top reads
+            uint64_t uniqBait = 0;     // ... of those, bait-suspect
         };
         using NodeMap = std::unordered_map<TaxID, NodeStat>;
 #ifdef OPENMP
@@ -400,7 +408,17 @@ private:
                     if (st == 0) continue;
                     NodeStat &ns = mine[st];
                     ++ns.total;
-                    if (hits[idx].locus == 0 && hits[idx].score < par.baitScore) ++ns.bait;
+                    const bool soleTop = (last - begin == 1);
+                    if (soleTop) ++ns.uniqTot;
+                    if (hits[idx].locus != 0) {
+                        ++ns.positioned;
+                    } else if (hits[idx].score < par.baitScore) {
+                        ++ns.bait;
+                        if (soleTop) ++ns.uniqBait;
+                        if (hits[idx].score < 0.5f) ++ns.baitLow;
+                    } else {
+                        ++ns.cleanPosless;
+                    }
                 }
             }
         }
@@ -410,15 +428,24 @@ private:
                 NodeStat &ns = nodes[kv.first];
                 ns.total += kv.second.total;
                 ns.bait += kv.second.bait;
+                ns.baitLow += kv.second.baitLow;
+                ns.cleanPosless += kv.second.cleanPosless;
+                ns.positioned += kv.second.positioned;
+                ns.uniqTot += kv.second.uniqTot;
+                ns.uniqBait += kv.second.uniqBait;
             }
         }
 
-        // 2. Flag.
+        // 2. Flag, on the sole-top compartment: of the reads ONLY this node
+        //    explains, what fraction are low-quality? Tie reads (shared
+        //    mobile-element content, matched by several species at once) are
+        //    excluded from both sides -- under a genuinely present species
+        //    they otherwise dilute the fraction below any usable threshold.
         const uint64_t minReads = static_cast<uint64_t>(std::max(par.baitMinReads, 0));
         for (const auto &kv : nodes) {
-            if (kv.second.bait >= minReads
-                && static_cast<double>(kv.second.bait)
-                       >= static_cast<double>(par.baitFrac) * static_cast<double>(kv.second.total)) {
+            if (kv.second.uniqBait >= minReads
+                && static_cast<double>(kv.second.uniqBait)
+                       >= static_cast<double>(par.baitFrac) * static_cast<double>(kv.second.uniqTot)) {
                 baitTaxa.insert(kv.first);
             }
         }
@@ -442,6 +469,49 @@ private:
         baitHitsDropped = hits.size() - w;
         hits.resize(w);
 
+        // Full trend table (every node with >= --bait-min-reads bait reads,
+        // flagged or not) for threshold calibration: <outputDb>.bait.tsv.
+        {
+            std::vector<std::pair<TaxID, NodeStat>> rows;
+            for (const auto &kv : nodes) {
+                if (kv.second.bait >= minReads) rows.emplace_back(kv.first, kv.second);
+            }
+            const auto uniqFrac = [](const NodeStat &ns) {
+                return ns.uniqTot > 0
+                           ? static_cast<double>(ns.uniqBait) / static_cast<double>(ns.uniqTot)
+                           : (ns.uniqBait > 0 ? 1.0 : 0.0);
+            };
+            std::sort(rows.begin(), rows.end(),
+                      [](const std::pair<TaxID, NodeStat> &a, const std::pair<TaxID, NodeStat> &b) {
+                          return a.second.bait != b.second.bait ? a.second.bait > b.second.bait
+                                                                : a.first < b.first;
+                      });
+            const std::string baitTsv = par.filenames[2] + ".bait.tsv";
+            std::ofstream bf(baitTsv);
+            bf << "taxID\tuniqBait\tuniqTot\tuniqFrac\tbaitReads\tattributedReads\t"
+                  "baitLow\tcleanPosless\tpositioned\tflagged\trank\tname\n";
+            for (const auto &row : rows) {
+                const TaxID t = row.first;
+                bf << t << '\t' << row.second.uniqBait << '\t' << row.second.uniqTot << '\t'
+                   << uniqFrac(row.second)
+                   << '\t' << row.second.bait << '\t' << row.second.total
+                   << '\t' << row.second.baitLow << '\t' << row.second.cleanPosless
+                   << '\t' << row.second.positioned
+                   << '\t' << (baitTaxa.count(t) != 0 ? 1 : 0);
+                const TaxonNode *node =
+                    taxonomy != nullptr ? taxonomy->taxonNode(t, false) : nullptr;
+                if (node != nullptr) {
+                    bf << '\t' << taxonomy->getString(node->rankIdx)
+                       << '\t' << taxonomy->getString(node->nameIdx);
+                } else {
+                    bf << "\t-\t-";
+                }
+                bf << '\n';
+            }
+            std::cout << "Bait trend table written to: " << baitTsv
+                      << " (" << rows.size() << " nodes)" << std::endl;
+        }
+
         // Report the flagged nodes (build-side action list), heaviest first.
         std::vector<std::pair<TaxID, NodeStat>> flagged;
         for (const TaxID t : baitTaxa) {
@@ -449,19 +519,26 @@ private:
         }
         std::sort(flagged.begin(), flagged.end(),
                   [](const std::pair<TaxID, NodeStat> &a, const std::pair<TaxID, NodeStat> &b) {
-                      return a.second.bait != b.second.bait ? a.second.bait > b.second.bait
-                                                            : a.first < b.first;
+                      return a.second.uniqBait != b.second.uniqBait
+                                 ? a.second.uniqBait > b.second.uniqBait
+                                 : a.first < b.first;
                   });
         std::cout << "Bait filter: flagged " << flagged.size() << " below-species nodes, dropped "
                   << baitHitsDropped << " bait hits (score < " << par.baitScore
-                  << ", frac >= " << par.baitFrac << ", reads >= " << minReads << ")" << std::endl;
+                  << ", sole-top frac >= " << par.baitFrac << ", reads >= " << minReads << ")"
+                  << std::endl;
         if (!flagged.empty()) {
-            std::cout << "taxID\tbaitReads\tattributedReads\tbaitFrac\trank\tname" << std::endl;
+            std::cout << "taxID\tuniqBait\tuniqTot\tuniqFrac\trank\tname" << std::endl;
+            const auto uniqFrac = [](const NodeStat &ns) {
+                return ns.uniqTot > 0
+                           ? static_cast<double>(ns.uniqBait) / static_cast<double>(ns.uniqTot)
+                           : (ns.uniqBait > 0 ? 1.0 : 0.0);
+            };
             for (size_t r = 0; r < flagged.size() && r < MAX_REPORT_ROWS; ++r) {
                 const TaxID t = flagged[r].first;
                 const NodeStat &ns = flagged[r].second;
-                std::cout << t << '\t' << ns.bait << '\t' << ns.total << '\t'
-                          << static_cast<double>(ns.bait) / static_cast<double>(ns.total);
+                std::cout << t << '\t' << ns.uniqBait << '\t' << ns.uniqTot << '\t'
+                          << uniqFrac(ns);
                 const TaxonNode *node =
                     taxonomy != nullptr ? taxonomy->taxonNode(t, false) : nullptr;
                 if (node != nullptr) {
