@@ -142,13 +142,12 @@ public:
         : reader(reader), entryCount(reader.size()), par(par),
           useEvalue(par.maxEValue > 0),
           logMaxE(useEvalue ? static_cast<float>(std::log(par.maxEValue)) : 0.0f),
-          tieCap(par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit)) {
+          tieCap(par.maxTieCredit <= 0 ? 0 : static_cast<size_t>(par.maxTieCredit)),
+          taxonomyPtr(taxonomy) {
         loadHits(sp2genomeSize);
         if (par.baitFilter != 0) {
-            applyBaitFilter(taxonomy);
+            baitPass(0);
         }
-        hitSubTax.clear();
-        hitSubTax.shrink_to_fit();
         buildGenusMap(taxonomy);
     }
 
@@ -192,8 +191,20 @@ public:
                 ++genusUniqRounds;
                 continue;
             }
+            // Phase 4: bait re-check on the settled survivor set. Whether a
+            // junk read is explained ONLY by one strain is not knowable up
+            // front -- at load time it ties with other species' junk, and the
+            // tie collapses only once those species are removed -- so the
+            // trend of pass 0 is re-measured here, counting surviving
+            // candidates only. New flags drop hits, so every gate re-judges.
+            if (par.baitFilter != 0 && baitPass(baitRounds + 1)) {
+                ++baitRounds;
+                continue;
+            }
             break;
         }
+        hitSubTax.clear();
+        hitSubTax.shrink_to_fit();
         printSummary();
         std::unordered_set<TaxID> kept;
         for (uint32_t s = 0; s < speciesCount(); ++s) {
@@ -332,34 +343,46 @@ private:
         loadSec = secondsSince(t0);
     }
 
-    // Strain-bait filter (--bait-filter), run once before any gating. Bait =
-    // non-representative content of one below-species assembly (contamination
-    // or a mobile element) that attracts foreign reads as positionless
-    // low-score credits. Those credits inflate the species' read count and
-    // especially its uniqueness (bait matches are unique by construction), so
-    // they must leave the evidence BEFORE the gates judge it.
+    // Strain-bait filter (--bait-filter). Bait = non-representative content of
+    // one below-species assembly (contamination or a mobile element) that
+    // attracts foreign reads as positionless low-score credits. Those credits
+    // inflate the species' read count and especially its uniqueness (bait
+    // matches are unique by construction), so they must leave the evidence
+    // before the gates judge it.
     //
-    //   1. Trend: credit each read (same top/tie walk as creditOne, everyone
-    //      alive); attribute each credited hit to its candidate's dominant
-    //      below-species taxon (subTax). Per node: total attributed reads and
-    //      bait-suspect reads (positionless AND idScore < --bait-score).
-    //   2. Flag nodes with >= --bait-min-reads bait reads making up
-    //      >= --bait-frac of their attributed reads. A genuinely present
-    //      strain's exclusive content is matched near-perfectly, so its bait
-    //      fraction stays low; a bait node's attracted reads are mostly
-    //      low-score.
+    // One pass, under the CURRENT survivor set:
+    //   1. Trend: credit each read (same top/tie walk as creditOne, dead
+    //      species skipped); attribute each credited hit to its candidate's
+    //      dominant below-species taxon (subTax). Per node: sole-top reads and
+    //      the bait-suspect ones among them (positionless AND idScore <
+    //      --bait-score), plus composition fields for the .bait.tsv dump.
+    //   2. Flag NEW nodes whose sole-top compartment is >= --bait-frac bait
+    //      (and >= --bait-min-reads). A genuinely present strain's exclusive
+    //      content is matched near-perfectly, so its bait fraction stays low.
     //   3. Drop every hit matching (positionless AND score < --bait-score AND
     //      subTax flagged) from the CSR -- all later crediting, uniqueness,
     //      and distribution stats run on the cleaned evidence. The output
     //      writer drops the same candidates from the written DB.
     //
-    // Flags are computed once and frozen: they are a property of the DB
-    // content, and re-evaluating them per fixpoint round could oscillate.
-    void applyBaitFilter(const TaxonomyWrapper *taxonomy) {
+    // Pass 0 runs before any gating (everyone alive): it cleans the evidence
+    // the species gates are about to judge. But whether a junk read is
+    // explained ONLY by one strain is not knowable then -- junk ties with
+    // other species' junk at equal scores (or is tie-capped away entirely),
+    // and the tie collapses only once those species are removed -- so run()
+    // re-asks after the gates settle, exactly like the uniqueness gates are
+    // judged at convergence. Flags are cumulative and flagged hits are
+    // deleted, so the alternation with the gates cannot cycle.
+    //
+    // Returns true when NEW nodes were flagged (their bait hits were dropped;
+    // every gate must re-judge). Every pass rewrites <outputDb>.bait.tsv, so
+    // the settled final pass leaves the calibration table.
+    bool baitPass(size_t pass) {
         if (!hasPositions) {
-            std::cout << "Note: --bait-filter ignored (candidate DB carries no k-mer positions)."
-                      << std::endl;
-            return;
+            if (pass == 0) {
+                std::cout << "Note: --bait-filter ignored (candidate DB carries no k-mer positions)."
+                          << std::endl;
+            }
+            return false;
         }
         const auto t0 = std::chrono::steady_clock::now();
 
@@ -397,28 +420,41 @@ private:
             for (size_t i = 0; i < entryCount; ++i) {
                 const uint64_t begin = readOffset[i];
                 const uint64_t end = readOffset[i + 1];
-                if (begin == end) continue;
-                const float tieThreshold =
-                    hits[begin].score * tieMarginFactor(hits[begin].score, par.tieRatio);
-                uint64_t last = begin + 1;
-                while (last < end && hits[last].score > tieThreshold) ++last;
-                if (tieCap > 0 && last - begin > tieCap) continue; // conserved-region read
-                for (uint64_t idx = begin; idx < last; ++idx) {
-                    const TaxID st = hitSubTax[idx];
-                    if (st == 0) continue;
-                    NodeStat &ns = mine[st];
-                    ++ns.total;
-                    const bool soleTop = (last - begin == 1);
-                    if (soleTop) ++ns.uniqTot;
-                    if (hits[idx].locus != 0) {
-                        ++ns.positioned;
-                    } else if (hits[idx].score < par.baitScore) {
-                        ++ns.bait;
-                        if (soleTop) ++ns.uniqBait;
-                        if (hits[idx].score < 0.5f) ++ns.baitLow;
-                    } else {
-                        ++ns.cleanPosless;
+                // Top surviving hit and its tie-set size (same walk as creditOne).
+                float tieThreshold = 0.0f;
+                size_t withinMargin = 0;
+                for (uint64_t idx = begin; idx < end; ++idx) {
+                    if (!alive[hits[idx].sp]) continue;
+                    if (withinMargin == 0) {
+                        tieThreshold = hits[idx].score
+                                       * tieMarginFactor(hits[idx].score, par.tieRatio);
+                    } else if (hits[idx].score <= tieThreshold) {
+                        break;
                     }
+                    ++withinMargin;
+                }
+                if (withinMargin == 0) continue;
+                if (tieCap > 0 && withinMargin > tieCap) continue; // conserved-region read
+                const bool soleTop = (withinMargin == 1);
+                size_t counted = 0;
+                for (uint64_t idx = begin; idx < end; ++idx) {
+                    if (!alive[hits[idx].sp]) continue;
+                    const TaxID st = hitSubTax[idx];
+                    if (st != 0) {
+                        NodeStat &ns = mine[st];
+                        ++ns.total;
+                        if (soleTop) ++ns.uniqTot;
+                        if (hits[idx].locus != 0) {
+                            ++ns.positioned;
+                        } else if (hits[idx].score < par.baitScore) {
+                            ++ns.bait;
+                            if (soleTop) ++ns.uniqBait;
+                            if (hits[idx].score < 0.5f) ++ns.baitLow;
+                        } else {
+                            ++ns.cleanPosless;
+                        }
+                    }
+                    if (++counted == withinMargin) break;
                 }
             }
         }
@@ -436,38 +472,50 @@ private:
             }
         }
 
-        // 2. Flag, on the sole-top compartment: of the reads ONLY this node
-        //    explains, what fraction are low-quality? Tie reads (shared
-        //    mobile-element content, matched by several species at once) are
-        //    excluded from both sides -- under a genuinely present species
-        //    they otherwise dilute the fraction below any usable threshold.
+        // 2. Flag NEW nodes, on the sole-top compartment: of the reads ONLY
+        //    this node explains, what fraction are low-quality? Tie reads
+        //    (shared mobile-element content, matched by several species at
+        //    once) are excluded from both sides -- under a genuinely present
+        //    species they otherwise dilute the fraction below any usable
+        //    threshold. Earlier passes' flags are never retracted.
         const uint64_t minReads = static_cast<uint64_t>(std::max(par.baitMinReads, 0));
+        std::vector<std::pair<TaxID, NodeStat>> newlyFlagged;
         for (const auto &kv : nodes) {
+            if (baitTaxa.count(kv.first) != 0) continue;
             if (kv.second.uniqBait >= minReads
                 && static_cast<double>(kv.second.uniqBait)
                        >= static_cast<double>(par.baitFrac) * static_cast<double>(kv.second.uniqTot)) {
                 baitTaxa.insert(kv.first);
+                newlyFlagged.emplace_back(kv.first, kv.second);
             }
         }
 
-        // 3. Drop flagged bait hits in place (stable, so hit order and the
-        //    best-first invariant are preserved).
-        uint64_t oldStart = 0;
-        size_t w = 0;
-        for (size_t i = 0; i < entryCount; ++i) {
-            const uint64_t oldEnd = readOffset[i + 1];
-            for (uint64_t idx = oldStart; idx < oldEnd; ++idx) {
-                if (hits[idx].locus == 0 && hits[idx].score < par.baitScore
-                    && baitTaxa.count(hitSubTax[idx]) != 0) {
-                    continue;
+        // 3. Drop the newly flagged nodes' bait hits in place (stable, so hit
+        //    order and the best-first invariant are preserved; hitSubTax is
+        //    compacted in lockstep for later passes). Previously flagged
+        //    nodes' bait hits are already gone.
+        size_t dropped = 0;
+        if (!newlyFlagged.empty()) {
+            uint64_t oldStart = 0;
+            size_t w = 0;
+            for (size_t i = 0; i < entryCount; ++i) {
+                const uint64_t oldEnd = readOffset[i + 1];
+                for (uint64_t idx = oldStart; idx < oldEnd; ++idx) {
+                    if (hits[idx].locus == 0 && hits[idx].score < par.baitScore
+                        && baitTaxa.count(hitSubTax[idx]) != 0) {
+                        continue;
+                    }
+                    hits[w] = hits[idx];
+                    hitSubTax[w] = hitSubTax[idx];
+                    ++w;
                 }
-                hits[w++] = hits[idx];
+                oldStart = oldEnd;
+                readOffset[i + 1] = w;
             }
-            oldStart = oldEnd;
-            readOffset[i + 1] = w;
+            dropped = hits.size() - w;
+            baitHitsDropped += dropped;
+            hits.resize(w);
         }
-        baitHitsDropped = hits.size() - w;
-        hits.resize(w);
 
         // Full trend table (every node with >= --bait-min-reads bait reads,
         // flagged or not) for threshold calibration: <outputDb>.bait.tsv.
@@ -478,8 +526,10 @@ private:
                 // the clean ones are the baseline a --bait-frac threshold is
                 // calibrated against, and a node whose junk evades the bait
                 // signature (e.g. positioned after a representative change)
-                // still shows up with its composition.
-                if (kv.second.bait >= minReads || kv.second.total >= minReads) {
+                // still shows up with its composition. Flagged nodes always
+                // show, even once their bait hits are dropped.
+                if (kv.second.bait >= minReads || kv.second.total >= minReads
+                    || baitTaxa.count(kv.first) != 0) {
                     rows.emplace_back(kv.first, kv.second);
                 }
             }
@@ -506,10 +556,10 @@ private:
                    << '\t' << row.second.positioned
                    << '\t' << (baitTaxa.count(t) != 0 ? 1 : 0);
                 const TaxonNode *node =
-                    taxonomy != nullptr ? taxonomy->taxonNode(t, false) : nullptr;
+                    taxonomyPtr != nullptr ? taxonomyPtr->taxonNode(t, false) : nullptr;
                 if (node != nullptr) {
-                    bf << '\t' << taxonomy->getString(node->rankIdx)
-                       << '\t' << taxonomy->getString(node->nameIdx);
+                    bf << '\t' << taxonomyPtr->getString(node->rankIdx)
+                       << '\t' << taxonomyPtr->getString(node->nameIdx);
                 } else {
                     bf << "\t-\t-";
                 }
@@ -519,49 +569,44 @@ private:
                       << " (" << rows.size() << " nodes)" << std::endl;
         }
 
-        // Report the flagged nodes (build-side action list), heaviest first.
-        std::vector<std::pair<TaxID, NodeStat>> flagged;
-        for (const TaxID t : baitTaxa) {
-            flagged.emplace_back(t, nodes[t]);
-        }
-        std::sort(flagged.begin(), flagged.end(),
-                  [](const std::pair<TaxID, NodeStat> &a, const std::pair<TaxID, NodeStat> &b) {
-                      return a.second.uniqBait != b.second.uniqBait
-                                 ? a.second.uniqBait > b.second.uniqBait
-                                 : a.first < b.first;
-                  });
-        std::cout << "Bait filter: flagged " << flagged.size() << " below-species nodes, dropped "
-                  << baitHitsDropped << " bait hits (score < " << par.baitScore
+        // Report this pass's newly flagged nodes (build-side action list).
+        std::cout << "Bait filter[pass " << pass << "]: flagged " << newlyFlagged.size()
+                  << " new below-species nodes (total " << baitTaxa.size() << "), dropped "
+                  << dropped << " bait hits (score < " << par.baitScore
                   << ", sole-top frac >= " << par.baitFrac << ", reads >= " << minReads << ")"
                   << std::endl;
-        if (!flagged.empty()) {
+        if (!newlyFlagged.empty()) {
+            std::sort(newlyFlagged.begin(), newlyFlagged.end(),
+                      [](const std::pair<TaxID, NodeStat> &a, const std::pair<TaxID, NodeStat> &b) {
+                          return a.second.uniqBait != b.second.uniqBait
+                                     ? a.second.uniqBait > b.second.uniqBait
+                                     : a.first < b.first;
+                      });
             std::cout << "taxID\tuniqBait\tuniqTot\tuniqFrac\trank\tname" << std::endl;
-            const auto uniqFrac = [](const NodeStat &ns) {
-                return ns.uniqTot > 0
-                           ? static_cast<double>(ns.uniqBait) / static_cast<double>(ns.uniqTot)
-                           : (ns.uniqBait > 0 ? 1.0 : 0.0);
-            };
-            for (size_t r = 0; r < flagged.size() && r < MAX_REPORT_ROWS; ++r) {
-                const TaxID t = flagged[r].first;
-                const NodeStat &ns = flagged[r].second;
+            for (size_t r = 0; r < newlyFlagged.size() && r < MAX_REPORT_ROWS; ++r) {
+                const TaxID t = newlyFlagged[r].first;
+                const NodeStat &ns = newlyFlagged[r].second;
                 std::cout << t << '\t' << ns.uniqBait << '\t' << ns.uniqTot << '\t'
-                          << uniqFrac(ns);
+                          << (ns.uniqTot > 0
+                                  ? static_cast<double>(ns.uniqBait) / static_cast<double>(ns.uniqTot)
+                                  : (ns.uniqBait > 0 ? 1.0 : 0.0));
                 const TaxonNode *node =
-                    taxonomy != nullptr ? taxonomy->taxonNode(t, false) : nullptr;
+                    taxonomyPtr != nullptr ? taxonomyPtr->taxonNode(t, false) : nullptr;
                 if (node != nullptr) {
-                    std::cout << '\t' << taxonomy->getString(node->rankIdx)
-                              << '\t' << taxonomy->getString(node->nameIdx);
+                    std::cout << '\t' << taxonomyPtr->getString(node->rankIdx)
+                              << '\t' << taxonomyPtr->getString(node->nameIdx);
                 } else {
                     std::cout << "\t-\t-";
                 }
                 std::cout << std::endl;
             }
-            if (flagged.size() > MAX_REPORT_ROWS) {
-                std::cout << "... (" << (flagged.size() - MAX_REPORT_ROWS)
-                          << " more flagged nodes)" << std::endl;
+            if (newlyFlagged.size() > MAX_REPORT_ROWS) {
+                std::cout << "... (" << (newlyFlagged.size() - MAX_REPORT_ROWS)
+                          << " more newly flagged nodes)" << std::endl;
             }
         }
-        baitSec = secondsSince(t0);
+        baitSec += secondsSince(t0);
+        return !newlyFlagged.empty();
     }
 
     // Per-round crediting stats. Everything is an integer or a bitset (scores
@@ -1243,6 +1288,7 @@ private:
         }
         std::cout << "Species kept                : " << survivors.size() << std::endl;
         if (par.baitFilter != 0) {
+            std::cout << "Bait re-check rounds   : " << baitRounds << std::endl;
             std::cout << "Bait nodes flagged          : " << baitTaxa.size()
                       << " (hits dropped: " << baitHitsDropped << ")" << std::endl;
         }
@@ -1287,10 +1333,12 @@ private:
     // Per-read candidate hits, best-first, as one flat CSR array.
     std::vector<Hit> hits;
     std::vector<uint64_t> readOffset; // entryCount + 1 offsets into hits
-    // Bait filter state. hitSubTax parallels `hits` during construction only
-    // (freed once the bait pass is done); baitTaxa holds the frozen flags.
+    // Bait filter state. hitSubTax parallels `hits` (compacted in lockstep by
+    // the drop pass, freed when run() converges); baitTaxa accumulates the
+    // flags across passes. taxonomyPtr only names/ranks the reports.
     std::vector<TaxID> hitSubTax;
     std::unordered_set<TaxID> baitTaxa;
+    const TaxonomyWrapper *taxonomyPtr = nullptr;
     size_t baitHitsDropped = 0;
     double baitSec = 0.0;
 
@@ -1332,6 +1380,7 @@ private:
     size_t creditedRounds = 0, coverageRounds = 0;      // phase 1
     size_t uniquenessRounds = 0, uniqEvennessRounds = 0; // phase 2
     size_t genusUniqRounds = 0;                          // phase 3
+    size_t baitRounds = 0;                               // phase 4 (re-checks)
 };
 
 } // namespace
