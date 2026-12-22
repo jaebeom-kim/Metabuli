@@ -1308,6 +1308,9 @@ LocalParameters::LocalParameters() :
     classifyCandidates.push_back(&MIN_UNIQUE_RATIO);
     classifyCandidates.push_back(&UNIQ_GATE_MIN_READS);
     classifyCandidates.push_back(&MIN_BREADTH_RATIO);
+    classifyCandidates.push_back(&MIN_UNIQUE_BREADTH_RATIO);
+    classifyCandidates.push_back(&STRONG_SCORE);
+    classifyCandidates.push_back(&MIN_STRONG_UNIQ_BREADTH_RATIO);
 
     // create-candidates (generates the species-candidate DB only)
     createCandidates.push_back(&PARAM_THREADS);

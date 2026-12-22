@@ -1205,6 +1205,9 @@ void Classifier::buildTrueSpeciesTieLookup(
     const float minUniqueRatio = par.minUniqueRatio;
     const uint64_t uniqGateMinReads = par.uniqGateMinReads < 0 ? 0 : static_cast<uint64_t>(par.uniqGateMinReads);
     const float minBreadthRatio = par.minBreadthRatio;
+    const float minUniqBreadthRatio = par.minUniqueBreadthRatio;
+    const float strongScore = par.strongScore;
+    const float minStrongUniqBreadthRatio = strongScore > 0.0f ? par.minStrongUniqBreadthRatio : 0.0f;
     constexpr double BREADTH_LOG10P_GUARD = -4.0; // same significance guard as filter-candidates
     const bool useEvalueFilter = par.maxEValue > 0;
     const float logMaxEValue = useEvalueFilter ? std::log(par.maxEValue) : 0.0f;
@@ -1222,6 +1225,14 @@ void Classifier::buildTrueSpeciesTieLookup(
     }
     std::cout << "Min. breadth ratio     : " << minBreadthRatio
               << (minBreadthRatio <= 0.0f ? " (breadth gate disabled)" : " (with log10P < -4)") << std::endl;
+    std::cout << "Min. uniq breadth ratio: " << minUniqBreadthRatio
+              << (minUniqBreadthRatio <= 0.0f ? " (uniq-breadth gate disabled)" : " (with log10P < -4)")
+              << std::endl;
+    std::cout << "Min. strong-uniq breadth: " << minStrongUniqBreadthRatio
+              << (minStrongUniqBreadthRatio <= 0.0f
+                      ? " (strong-uniq-breadth gate disabled)"
+                      : " (idScore >= --strong-score sole wins, with log10P < -4)")
+              << std::endl;
 
     struct TrueGateStats {
         double scoreSum = 0.0;     // idScore sum over credited reads
@@ -1229,6 +1240,10 @@ void Classifier::buildTrueSpeciesTieLookup(
         uint64_t uniqueCount = 0;  // reads won as the sole top (no tie)
         uint32_t lociReads = 0;    // credited reads with a locus (n)
         std::bitset<256> windows;  // distinct genome windows they occupy (k)
+        uint32_t uniqLociReads = 0;       // sole wins with a locus (n)
+        std::bitset<256> uniqWindows;     // ... distinct windows (k)
+        uint32_t strongUniqLociReads = 0; // sole wins with a locus and idScore >= --strong-score
+        std::bitset<256> strongUniqWindows;
     };
     std::unordered_map<TaxID, TrueGateStats> stats;
 
@@ -1263,6 +1278,8 @@ void Classifier::buildTrueSpeciesTieLookup(
         // Credit the top hit plus any near-tie above the scaled margin.
         const MatchScore tieThreshold = bestSpScore * tieMarginFactor(bestSpScore.idScore, par.tieRatio);
         TaxID topSp = 0;
+        uint16_t topLocus = 0;
+        float topScore = 0.0f;
         size_t withinMargin = 0;
         for (const SpeciesCandidate &candidate : entry.candidates) {
             if (candidate.idScore < par.minScore
@@ -1283,15 +1300,26 @@ void Classifier::buildTrueSpeciesTieLookup(
                 st.windows.set(locus >> 8);
             }
             topSp = candidate.speciesId;
+            topLocus = locus;
+            topScore = candidate.idScore;
             ++withinMargin;
         }
         if (withinMargin == 1) {
-            stats[topSp].uniqueCount += 1;
+            TrueGateStats &st = stats[topSp];
+            st.uniqueCount += 1;
+            if (topLocus != 0) {
+                st.uniqLociReads += 1;
+                st.uniqWindows.set(topLocus >> 8);
+                if (strongScore > 0.0f && topScore >= strongScore) {
+                    st.strongUniqLociReads += 1;
+                    st.strongUniqWindows.set(topLocus >> 8);
+                }
+            }
         }
     }
 
     std::unordered_map<TaxID, uint64_t> sp2gs;
-    if (minBreadthRatio > 0.0f) {
+    if (minBreadthRatio > 0.0f || minUniqBreadthRatio > 0.0f || minStrongUniqBreadthRatio > 0.0f) {
         sp2gs = loadSpeciesGenomeSizes(dbDir);
     }
 
@@ -1300,6 +1328,24 @@ void Classifier::buildTrueSpeciesTieLookup(
     }
     size_t kept = 0, rejectedByScore = 0, rejectedByCount = 0;
     size_t rejectedByUniqueness = 0, rejectedByBreadth = 0;
+    size_t rejectedByUniqBreadth = 0, rejectedByStrongUniqBreadth = 0;
+    // k/E window-breadth check shared by the three breadth axes (same formula
+    // and log10P significance guard as filter-candidates' distribution gates).
+    const auto breadthFails = [&sp2gs](TaxID sp, float threshold, uint32_t lociReads,
+                                       const std::bitset<256> &windows) {
+        if (threshold <= 0.0f || lociReads == 0) {
+            return false;
+        }
+        const auto gsIt = sp2gs.find(sp);
+        if (gsIt == sp2gs.end() || gsIt->second == 0) {
+            return false;
+        }
+        const int windowCnt = genomeWindowCount(gsIt->second);
+        const int k = static_cast<int>(windows.count());
+        const double ratio = breadthRatio(windowCnt, k, lociReads);
+        return ratio >= 0.0 && ratio < static_cast<double>(threshold)
+               && breadthLog10P(windowCnt, k, lociReads) < BREADTH_LOG10P_GUARD;
+    };
     for (const auto &speciesStats : stats) {
         const TaxID sp = speciesStats.first;
         const TrueGateStats &st = speciesStats.second;
@@ -1319,22 +1365,23 @@ void Classifier::buildTrueSpeciesTieLookup(
                 continue;
             }
         }
-        if (minBreadthRatio > 0.0f && st.lociReads > 0) {
-            const auto gsIt = sp2gs.find(sp);
-            if (gsIt != sp2gs.end() && gsIt->second > 0) {
-                const int windowCnt = genomeWindowCount(gsIt->second);
-                if (windowCnt >= 2) {
-                    const double W = static_cast<double>(windowCnt);
-                    const double E = W * (1.0 - std::pow(1.0 - 1.0 / W, static_cast<double>(st.lociReads)));
-                    const int k = static_cast<int>(st.windows.count());
-                    const double ratio = E > 0.0 ? static_cast<double>(k) / E : 1.0;
-                    if (ratio < static_cast<double>(minBreadthRatio)
-                        && breadthLog10P(windowCnt, k, st.lociReads) < BREADTH_LOG10P_GUARD) {
-                        ++rejectedByBreadth;
-                        continue;
-                    }
-                }
-            }
+        if (breadthFails(sp, minBreadthRatio, st.lociReads, st.windows)) {
+            ++rejectedByBreadth;
+            continue;
+        }
+        // Unique-breadth: the windows a species occupies through its SOLE wins
+        // must spread; a shadow's exclusive evidence stays confined even when
+        // its tie-inflated overall coverage looks broad.
+        if (breadthFails(sp, minUniqBreadthRatio, st.uniqLociReads, st.uniqWindows)) {
+            ++rejectedByUniqBreadth;
+            continue;
+        }
+        // Strong unique-breadth: decisive (idScore >= --strong-score) sole
+        // wins must spread too.
+        if (breadthFails(sp, minStrongUniqBreadthRatio, st.strongUniqLociReads,
+                         st.strongUniqWindows)) {
+            ++rejectedByStrongUniqBreadth;
+            continue;
         }
         if (sp >= 0 && static_cast<size_t>(sp) < priorityTaxonLookup.size()) {
             priorityTaxonLookup[sp] = 1;
@@ -1345,7 +1392,9 @@ void Classifier::buildTrueSpeciesTieLookup(
               << " candidate species (rejected: score " << rejectedByScore
               << ", count " << rejectedByCount
               << ", uniqueness " << rejectedByUniqueness
-              << ", breadth " << rejectedByBreadth << ")" << std::endl;
+              << ", breadth " << rejectedByBreadth
+              << ", uniq-breadth " << rejectedByUniqBreadth
+              << ", strong-uniq-breadth " << rejectedByStrongUniqBreadth << ")" << std::endl;
 }
 
 template <typename MatchType>

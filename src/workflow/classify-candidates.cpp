@@ -20,6 +20,9 @@ int classifyCandidates(int argc, const char **argv, const Command& command) {
     par.minCount = 0;
     par.minUniqueRatio = 0.0f;
     par.uniqGateMinReads = 10;
+    par.minUniqueBreadthRatio = 0.0f;
+    par.strongScore = 0.0f;
+    par.minStrongUniqBreadthRatio = 0.0f;
     setCpuThreadDefault(par); // default threads = available CPUs (pre-parse so --threads overrides)
     par.parseParameters(argc, argv, command, true, Parameters::PARSE_ALLOW_EMPTY, 0);
 
