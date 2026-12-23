@@ -243,11 +243,22 @@ int em2(int argc, const char **argv, const Command &command) {
     // ---- Initialization -----------------------------------------------------
     // theta from top-hit counts (the classification EM would start from);
     // reads with no candidates sit in the noise class from the start.
+    // delta is initialized from each species' TOP-HIT SCORES, not from the
+    // prior: EM is a local optimizer, and a species whose reads sit far from
+    // the initial center never gets to own them (the noise class takes them at
+    // iteration 1, so delta never moves -- observed as ~79% unclassified in
+    // species-exclusion runs, where sibling matches score 0.25-0.5). Seeding
+    // delta at 1 - meanTopScore lets such a species hold its reads from the
+    // start; well-matched species get the same ~0.05 start as before. The
+    // M-step shrinks toward this per-species seed, not the global prior, so
+    // a distant-relative center isn't dragged back up.
     std::vector<double> theta(S, 0.0);
+    std::vector<double> deltaSeed(S, DELTA_PRIOR);
     double theta0 = std::max(0.001f, par.noiseInit);
     size_t readsWithHits = 0;
     {
         std::vector<uint64_t> topCnt(S, 0);
+        std::vector<double> topScoreSum(S, 0.0);
         for (size_t i = 0; i < entryCount; ++i) {
             const uint64_t b = readOffset[i], e = readOffset[i + 1];
             if (b == e) continue;
@@ -257,13 +268,22 @@ int em2(int argc, const char **argv, const Command &command) {
                 if (hits[idx].score > hits[best].score) best = idx;
             }
             ++topCnt[hits[best].sp];
+            topScoreSum[hits[best].sp] += hits[best].score;
         }
         for (uint32_t s = 0; s < S; ++s) {
             theta[s] = (1.0 - theta0) * static_cast<double>(topCnt[s])
                        / std::max<size_t>(readsWithHits, 1);
+            if (topCnt[s] > 0) {
+                const double n = static_cast<double>(topCnt[s]);
+                const double rawDelta = 1.0 - topScoreSum[s] / n;
+                deltaSeed[s] = (n * rawDelta + DELTA_PRIOR_READS * DELTA_PRIOR)
+                               / (n + DELTA_PRIOR_READS);
+                deltaSeed[s] = std::min(std::max(deltaSeed[s], 0.0),
+                                        static_cast<double>(par.deltaMax));
+            }
         }
     }
-    std::vector<double> delta(S, DELTA_PRIOR);
+    std::vector<double> delta(deltaSeed);
     std::vector<double> bScale(S, B_PRIOR);
     std::vector<uint8_t> alive(S, 1);
 
@@ -411,8 +431,8 @@ int em2(int argc, const char **argv, const Command &command) {
             maxDelta = std::max(maxDelta, std::fabs(newTheta - theta[s]));
             theta[s] = newTheta;
             // Divergence: shrunk posterior-weighted mean distance from 1.0.
-            const double rawDelta = g[s] > 0.0 ? 1.0 - gPhi[s] / g[s] : DELTA_PRIOR;
-            delta[s] = (g[s] * rawDelta + DELTA_PRIOR_READS * DELTA_PRIOR)
+            const double rawDelta = g[s] > 0.0 ? 1.0 - gPhi[s] / g[s] : deltaSeed[s];
+            delta[s] = (g[s] * rawDelta + DELTA_PRIOR_READS * deltaSeed[s])
                        / (g[s] + DELTA_PRIOR_READS);
             delta[s] = std::min(std::max(delta[s], 0.0), static_cast<double>(par.deltaMax));
             // Per-species Laplace scale (spread about the PREVIOUS mean --
