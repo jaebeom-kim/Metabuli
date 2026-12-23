@@ -4,6 +4,7 @@
 #include "common.h"
 #include "CoverageMetrics.h"
 #include "CandidateDBReader.h"
+#include "Reporter.h"
 #include "TaxonomyWrapper.h"
 
 #include <algorithm>
@@ -516,6 +517,7 @@ int em2(int argc, const char **argv, const Command &command) {
     // posterior). Reads the noise class wins come out unclassified; several
     // surviving species within LCA_POSTERIOR_RATIO of the top collapse to
     // their LCA.
+    std::unordered_map<TaxID, unsigned int> taxCnt; // final per-taxon read counts (0 = unclassified)
     {
         const std::string path = outPrefix + "_classifications.tsv";
         std::ofstream out(path);
@@ -556,6 +558,7 @@ int em2(int argc, const char **argv, const Command &command) {
             if (w.empty() || w0 / total >= topGamma) {
                 out << "0\t" << entry.queryName << "\t0\t" << entry.queryLength
                     << "\t0\t0\t-\t-\n";
+                ++taxCnt[0];
                 continue;
             }
             lcaSet.clear();
@@ -574,8 +577,17 @@ int em2(int argc, const char **argv, const Command &command) {
                 << '\t' << entry.queryLength << '\t' << hits[wIdx[topK]].score << '\t'
                 << topGamma << '\t'
                 << (node != nullptr ? taxonomy->getString(node->rankIdx) : "-") << "\t-\n";
+            ++taxCnt[assigned];
         }
         std::cout << "Classifications        : " << path << std::endl;
+    }
+
+    // Kraken-style report over the final per-read assignments.
+    {
+        const std::string path = outPrefix + "_report.tsv";
+        Reporter reporter(par, taxonomy.get(), path);
+        reporter.writeReportFile(static_cast<int>(entryCount), taxCnt, ReportType::Default);
+        std::cout << "Report                 : " << path << std::endl;
     }
 
     reader.close();
