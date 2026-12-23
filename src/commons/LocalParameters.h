@@ -141,6 +141,7 @@ public:
     PARAMETER(NOISE_TAU)
     PARAMETER(NOISE_INIT)
     PARAMETER(EM_MAX_ITER)
+    PARAMETER(BEST_LEAK)
     PARAMETER(MULTI_BREADTH)
     PARAMETER(WINDOW_RUNS)
     PARAMETER(UNIQ_GAP)
@@ -322,6 +323,7 @@ public:
     float noiseTau;              // em2: decay scale of the noise class' score density (smaller = noise claims only very poor matches)
     float noiseInit;             // em2: initial mixture mass of the noise ("none of the above") class
     int emMaxIter;               // em2: maximum EM iterations
+    float bestLeak;              // em2: weight multiplier for a candidate outscored beyond the tie margin (reference-gap leak probability; 1 = no score dominance)
     int multiBreadth;            // inspect-candidates: add breadth columns at 512/1024/2048 windows (0 = off)
     int windowRuns;              // inspect-candidates: report runs (contiguous occupied-window blocks) and their z-score vs random placement, credited and unique (0 = off)
     int uniqGap;                 // inspect-candidates: report the runner-up score-gap structure of unique-top reads (uniqSoleFrac, uniqGapMed, uniqGapQ25; 0 = off)

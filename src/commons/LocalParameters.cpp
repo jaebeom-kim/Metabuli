@@ -503,6 +503,13 @@ LocalParameters::LocalParameters() :
                 typeid(int),
                 (void *) &emMaxIter,
                 "^[1-9][0-9]*$"),
+        BEST_LEAK(BEST_LEAK_ID,
+                "--best-leak",
+                "em2: weight multiplier for a candidate outscored beyond the tie margin",
+                "em2: bounded score dominance. A read scoring HIGHER on another reference than on its own genome is a rare, reference-gap event, so a candidate whose score trails the read's best by more than the tie margin pays this constant factor. Being a constant it cannot reproduce the exponential score-weight pathology (abundance ratios above 1/leak still flip a read), but it stops a large species' learned divergence from swallowing its smaller sisters' reads. 1 disables.",
+                typeid(float),
+                (void *) &bestLeak,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MULTI_BREADTH(MULTI_BREADTH_ID,
                 "--multi-breadth",
                 "inspect-candidates: add breadth ratio/log10P columns at 512/1024/2048 windows (0 = off)",
@@ -1126,6 +1133,7 @@ LocalParameters::LocalParameters() :
     noiseTau = 0.2f;
     noiseInit = 0.05f;
     emMaxIter = 300;
+    bestLeak = 0.2f;
     multiBreadth = 0;
     windowRuns = 0;
     uniqGap = 0;
@@ -1424,6 +1432,7 @@ LocalParameters::LocalParameters() :
     em2.push_back(&NOISE_TAU);
     em2.push_back(&NOISE_INIT);
     em2.push_back(&EM_MAX_ITER);
+    em2.push_back(&BEST_LEAK);
     em2.push_back(&MIN_UNIQUE_TOP);
     em2.push_back(&MIN_GENUS_UNIQ_RATIO);
     em2.push_back(&TIE_RATIO);

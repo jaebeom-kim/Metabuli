@@ -32,6 +32,12 @@
 //     species' usual identity (truncated Laplace around 1 - delta_s with a
 //     per-species learned spread). Consistency is evidence; absolute height
 //     is not. When two species fit a read equally well, abundance decides.
+//     Forgiving divergence entirely, however, lets a large species' learned
+//     spread swallow its smaller sisters' reads (their inter-species distance
+//     matches its own strain distance), so a BOUNDED dominance factor remains:
+//     a candidate outscored beyond the tie margin pays --best-leak (the
+//     reference-gap leak probability). Being constant, it cannot reproduce the
+//     exponential score-weight pathology.
 //
 //  2. Junk reads (bait, conserved noise) are mostly single-candidate, so
 //     redistribution alone can never remove them. A "none of the above" noise
@@ -332,14 +338,20 @@ int em2(int argc, const char **argv, const Command &command) {
                 if (b == e) continue;
                 w.clear();
                 wIdx.clear();
+                // Best score over ALL stored candidates (dead or alive): the
+                // score contest is a sequence-level fact about the read.
                 double bestPhi = 0.0;
+                for (uint64_t idx = b; idx < e; ++idx) {
+                    bestPhi = std::max(bestPhi, static_cast<double>(hits[idx].score));
+                }
+                const double leakBar = bestPhi * tieMarginFactor(bestPhi, par.tieRatio);
                 double total = 0.0;
                 for (uint64_t idx = b; idx < e; ++idx) {
                     const Hit &h = hits[idx];
-                    bestPhi = std::max(bestPhi, static_cast<double>(h.score));
                     if (!alive[h.sp]) continue;
                     double wt = theta[h.sp] / lenNorm[h.sp]
                                 * scoreDensity(h.score, 1.0 - delta[h.sp], bScale[h.sp]);
+                    if (h.score < leakBar) wt *= par.bestLeak;
                     if (covAlpha > 0.0 && h.locus != 0 && spWinMean[h.sp] > 0.0) {
                         const double occ = winMass[static_cast<size_t>(h.sp) * 256 + (h.locus >> 8)];
                         if (occ > spWinMean[h.sp]) {
@@ -532,11 +544,15 @@ int em2(int argc, const char **argv, const Command &command) {
             w.clear();
             wIdx.clear();
             for (uint64_t idx = b; idx < e; ++idx) {
+                bestPhi = std::max(bestPhi, static_cast<double>(hits[idx].score));
+            }
+            const double leakBar = bestPhi * tieMarginFactor(bestPhi, par.tieRatio);
+            for (uint64_t idx = b; idx < e; ++idx) {
                 const Hit &h = hits[idx];
-                bestPhi = std::max(bestPhi, static_cast<double>(h.score));
                 if (!alive[h.sp]) continue;
                 double wt = theta[h.sp] / lenNorm[h.sp]
                             * scoreDensity(h.score, 1.0 - delta[h.sp], bScale[h.sp]);
+                if (h.score < leakBar) wt *= par.bestLeak;
                 if (covAlpha > 0.0 && h.locus != 0 && spWinMean[h.sp] > 0.0) {
                     const double occ = winMass[static_cast<size_t>(h.sp) * 256 + (h.locus >> 8)];
                     if (occ > spWinMean[h.sp]) {
