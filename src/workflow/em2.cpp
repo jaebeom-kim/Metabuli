@@ -254,11 +254,13 @@ int em2(int argc, const char **argv, const Command &command) {
     // a distant-relative center isn't dragged back up.
     std::vector<double> theta(S, 0.0);
     std::vector<double> deltaSeed(S, DELTA_PRIOR);
+    std::vector<double> bSeed(S, B_PRIOR);
     double theta0 = std::max(0.001f, par.noiseInit);
     size_t readsWithHits = 0;
     {
         std::vector<uint64_t> topCnt(S, 0);
         std::vector<double> topScoreSum(S, 0.0);
+        std::vector<double> topScoreSqSum(S, 0.0);
         for (size_t i = 0; i < entryCount; ++i) {
             const uint64_t b = readOffset[i], e = readOffset[i + 1];
             if (b == e) continue;
@@ -269,6 +271,8 @@ int em2(int argc, const char **argv, const Command &command) {
             }
             ++topCnt[hits[best].sp];
             topScoreSum[hits[best].sp] += hits[best].score;
+            topScoreSqSum[hits[best].sp] +=
+                static_cast<double>(hits[best].score) * hits[best].score;
         }
         for (uint32_t s = 0; s < S; ++s) {
             theta[s] = (1.0 - theta0) * static_cast<double>(topCnt[s])
@@ -280,11 +284,20 @@ int em2(int argc, const char **argv, const Command &command) {
                                / (n + DELTA_PRIOR_READS);
                 deltaSeed[s] = std::min(std::max(deltaSeed[s], 0.0),
                                         static_cast<double>(par.deltaMax));
+                // Spread seed, for the same reason as the center seed: the
+                // scale only learns from reads the species already owns, so a
+                // broad score distribution (exclusion-style sibling capture)
+                // loses its tails to the noise class before b can widen.
+                const double mean = topScoreSum[s] / n;
+                const double var = std::max(0.0, topScoreSqSum[s] / n - mean * mean);
+                const double rawB = std::sqrt(var) * 0.70710678118654752; // Laplace b from sd
+                bSeed[s] = (n * rawB + B_PRIOR_READS * B_PRIOR) / (n + B_PRIOR_READS);
+                bSeed[s] = std::min(std::max(bSeed[s], B_FLOOR), B_MAX);
             }
         }
     }
     std::vector<double> delta(deltaSeed);
-    std::vector<double> bScale(S, B_PRIOR);
+    std::vector<double> bScale(bSeed);
     std::vector<uint8_t> alive(S, 1);
 
     // Noise score density on [0, 1]: exp(-phi/tau), normalized.
@@ -437,7 +450,7 @@ int em2(int argc, const char **argv, const Command &command) {
             delta[s] = std::min(std::max(delta[s], 0.0), static_cast<double>(par.deltaMax));
             // Per-species Laplace scale (spread about the PREVIOUS mean --
             // one-step lag), shrunk toward the prior like delta.
-            bScale[s] = (gAbs[s] + B_PRIOR_READS * B_PRIOR) / (g[s] + B_PRIOR_READS);
+            bScale[s] = (gAbs[s] + B_PRIOR_READS * bSeed[s]) / (g[s] + B_PRIOR_READS);
             bScale[s] = std::min(std::max(bScale[s], B_FLOOR), B_MAX);
             if (covAlpha > 0.0) {
                 const auto it = sp2genomeSize.find(spTaxId[s]);
