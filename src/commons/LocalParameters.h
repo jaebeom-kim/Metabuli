@@ -136,6 +136,7 @@ public:
     PARAMETER(BAIT_SCORE)
     PARAMETER(BAIT_MIN_READS)
     PARAMETER(BAIT_FRAC)
+    PARAMETER(TOP_N)
     // em2: generative abundance EM
     PARAMETER(COV_ALPHA)
     PARAMETER(NOISE_TAU)
@@ -143,6 +144,7 @@ public:
     PARAMETER(EM_MAX_ITER)
     PARAMETER(BEST_LEAK)
     PARAMETER(LCA_RATIO)
+    PARAMETER(DELTA_MAX)
     PARAMETER(MULTI_BREADTH)
     PARAMETER(WINDOW_RUNS)
     PARAMETER(UNIQ_GAP)
@@ -320,12 +322,14 @@ public:
     float baitScore;             // filter-candidates: a positionless credit below this idScore is bait-suspect (trend and removal use the same threshold)
     int baitMinReads;            // filter-candidates: min bait-suspect reads attributed to a below-species node before it can be flagged
     float baitFrac;              // filter-candidates: flag a below-species node when bait-suspect reads are at least this fraction of all reads attributed to it
+    int topN;                    // filter-candidates: keep only each read's first N tie groups (create-candidates --top-species semantics on a stored-all DB; 0 = off)
     float covAlpha;              // em2: tempering exponent of the coverage (window-crowding) term (0 = off)
     float noiseTau;              // em2: decay scale of the noise class' score density (smaller = noise claims only very poor matches)
     float noiseInit;             // em2: initial mixture mass of the noise ("none of the above") class
     int emMaxIter;               // em2: maximum EM iterations
     float bestLeak;              // em2: weight multiplier for a candidate outscored beyond the tie margin (reference-gap leak probability; 1 = no score dominance)
     float lcaRatio;              // em2: species with posterior weight >= this fraction of the top join the read's LCA (closer to 1 = argmax-leaning, lower = LCA-leaning)
+    float deltaMax;              // em2: cap on the learned per-species divergence delta_s; raise (e.g. 0.8) so distant relatives can hold a novel organism's low-score reads instead of losing them to the noise class
     int multiBreadth;            // inspect-candidates: add breadth columns at 512/1024/2048 windows (0 = off)
     int windowRuns;              // inspect-candidates: report runs (contiguous occupied-window blocks) and their z-score vs random placement, credited and unique (0 = off)
     int uniqGap;                 // inspect-candidates: report the runner-up score-gap structure of unique-top reads (uniqSoleFrac, uniqGapMed, uniqGapQ25; 0 = off)

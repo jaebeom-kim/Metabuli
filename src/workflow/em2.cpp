@@ -98,7 +98,6 @@ int em2(int argc, const char **argv, const Command &command) {
     constexpr int PRUNE_PERIOD = 10;           // iterations between support checks
     constexpr double DELTA_PRIOR = 0.05;       // typical same-species reference distance
     constexpr double DELTA_PRIOR_READS = 20.0; // shrinkage strength (pseudo-reads)
-    constexpr double DELTA_MAX = 0.5;
     // Laplace scale of the per-species score spread. A normal density is too
     // thin-tailed here: deeply sampled species with tight scores collapse the
     // spread estimate, and every read 3+ spreads from its species' typical
@@ -415,7 +414,7 @@ int em2(int argc, const char **argv, const Command &command) {
             const double rawDelta = g[s] > 0.0 ? 1.0 - gPhi[s] / g[s] : DELTA_PRIOR;
             delta[s] = (g[s] * rawDelta + DELTA_PRIOR_READS * DELTA_PRIOR)
                        / (g[s] + DELTA_PRIOR_READS);
-            delta[s] = std::min(std::max(delta[s], 0.0), DELTA_MAX);
+            delta[s] = std::min(std::max(delta[s], 0.0), static_cast<double>(par.deltaMax));
             // Per-species Laplace scale (spread about the PREVIOUS mean --
             // one-step lag), shrunk toward the prior like delta.
             bScale[s] = (gAbs[s] + B_PRIOR_READS * B_PRIOR) / (g[s] + B_PRIOR_READS);

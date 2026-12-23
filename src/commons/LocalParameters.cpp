@@ -475,6 +475,13 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &baitFrac,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        TOP_N(TOP_N_ID,
+                "--top-n",
+                "Keep only each read's first N candidate tie groups (0 = off)",
+                "filter-candidates: reproduce create-candidates' --top-species selection on a DB that stored every candidate (--top-species 0 --min-score-ratio 0). Per read, candidates are stored best-first; the first N whole tie groups are kept (same group-margin walk as create-candidates, including the --min-score-ratio anchor floor), the rest are dropped from the evidence and the output. 0 disables.",
+                typeid(int),
+                (void *) &topN,
+                "^[0-9]+$"),
         COV_ALPHA(COV_ALPHA_ID,
                 "--cov-alpha",
                 "em2: tempering exponent of the coverage (window-crowding) penalty (0 = off)",
@@ -516,6 +523,13 @@ LocalParameters::LocalParameters() :
                 "em2: per-read output rule. A classified read is labeled with the single best-posterior species unless other surviving species hold at least this fraction of the top weight, in which case the label is their LCA. Values near 1 lean toward argmax labels (abundance breaks ties), lower values lean toward conservative LCA labels.",
                 typeid(float),
                 (void *) &lcaRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        DELTA_MAX(DELTA_MAX_ID,
+                "--delta-max",
+                "em2: cap on the learned per-species divergence",
+                "em2: upper bound of each species' learned typical reference distance delta_s. At the default 0.5 a species' fitted score center can never go below 0.5, so consistent low-score evidence (a distant relative capturing a novel organism, as in species-exclusion settings) is unfittable and falls to the noise class; raising the cap (e.g. 0.8) lets such a species hold those reads. Scattered junk still cannot form a tight fit at any center.",
+                typeid(float),
+                (void *) &deltaMax,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MULTI_BREADTH(MULTI_BREADTH_ID,
                 "--multi-breadth",
@@ -1136,12 +1150,14 @@ LocalParameters::LocalParameters() :
     baitScore = 0.9f;
     baitMinReads = 10;
     baitFrac = 0.5f;
+    topN = 0;
     covAlpha = 0.0f;
     noiseTau = 0.2f;
     noiseInit = 0.05f;
     emMaxIter = 300;
     bestLeak = 0.2f;
     lcaRatio = 0.8f;
+    deltaMax = 0.5f;
     multiBreadth = 0;
     windowRuns = 0;
     uniqGap = 0;
@@ -1409,6 +1425,8 @@ LocalParameters::LocalParameters() :
     filterCandidates.push_back(&BAIT_SCORE);
     filterCandidates.push_back(&BAIT_MIN_READS);
     filterCandidates.push_back(&BAIT_FRAC);
+    filterCandidates.push_back(&TOP_N);
+    filterCandidates.push_back(&MIN_SCORE_RATIO);
     filterCandidates.push_back(&TRIM_BREADTH);
     filterCandidates.push_back(&TRIM_RESCUE);
     filterCandidates.push_back(&UNIQ_SOLE_EXEMPT);
@@ -1442,6 +1460,7 @@ LocalParameters::LocalParameters() :
     em2.push_back(&EM_MAX_ITER);
     em2.push_back(&BEST_LEAK);
     em2.push_back(&LCA_RATIO);
+    em2.push_back(&DELTA_MAX);
     em2.push_back(&MIN_UNIQUE_TOP);
     em2.push_back(&MIN_GENUS_UNIQ_RATIO);
     em2.push_back(&TIE_RATIO);
