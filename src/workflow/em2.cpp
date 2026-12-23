@@ -110,7 +110,6 @@ int em2(int argc, const char **argv, const Command &command) {
     constexpr double B_FLOOR = 0.03;
     constexpr double B_MAX = 0.3;
     constexpr uint64_t GENUS_ANCHOR_MIN_UNIQ = 50;
-    constexpr double LCA_POSTERIOR_RATIO = 0.8; // runners within this factor of the top join the LCA
 
     CandidateDBReader reader(inputDb, threadCnt);
     if (!reader.open(DBReader<unsigned int>::SORT_BY_ID)) {
@@ -579,7 +578,7 @@ int em2(int argc, const char **argv, const Command &command) {
             }
             lcaSet.clear();
             for (size_t k = 0; k < w.size(); ++k) {
-                if (w[k] >= LCA_POSTERIOR_RATIO * w[topK]) {
+                if (w[k] >= static_cast<double>(par.lcaRatio) * w[topK]) {
                     lcaSet.push_back(spTaxId[hits[wIdx[k]].sp]);
                 }
             }

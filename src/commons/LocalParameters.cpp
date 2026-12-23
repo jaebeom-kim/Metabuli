@@ -510,6 +510,13 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &bestLeak,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        LCA_RATIO(LCA_RATIO_ID,
+                "--lca-ratio",
+                "em2: species with posterior weight >= this fraction of the top join the read's LCA",
+                "em2: per-read output rule. A classified read is labeled with the single best-posterior species unless other surviving species hold at least this fraction of the top weight, in which case the label is their LCA. Values near 1 lean toward argmax labels (abundance breaks ties), lower values lean toward conservative LCA labels.",
+                typeid(float),
+                (void *) &lcaRatio,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
         MULTI_BREADTH(MULTI_BREADTH_ID,
                 "--multi-breadth",
                 "inspect-candidates: add breadth ratio/log10P columns at 512/1024/2048 windows (0 = off)",
@@ -1134,6 +1141,7 @@ LocalParameters::LocalParameters() :
     noiseInit = 0.05f;
     emMaxIter = 300;
     bestLeak = 0.2f;
+    lcaRatio = 0.8f;
     multiBreadth = 0;
     windowRuns = 0;
     uniqGap = 0;
@@ -1433,6 +1441,7 @@ LocalParameters::LocalParameters() :
     em2.push_back(&NOISE_INIT);
     em2.push_back(&EM_MAX_ITER);
     em2.push_back(&BEST_LEAK);
+    em2.push_back(&LCA_RATIO);
     em2.push_back(&MIN_UNIQUE_TOP);
     em2.push_back(&MIN_GENUS_UNIQ_RATIO);
     em2.push_back(&TIE_RATIO);
