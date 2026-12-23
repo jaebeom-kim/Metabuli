@@ -475,6 +475,34 @@ LocalParameters::LocalParameters() :
                 typeid(float),
                 (void *) &baitFrac,
                 "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        COV_ALPHA(COV_ALPHA_ID,
+                "--cov-alpha",
+                "em2: tempering exponent of the coverage (window-crowding) penalty (0 = off)",
+                "em2: strength of the coverage term. Reads landing in a species' over-crowded genome windows (relative to its mean window mass) are down-weighted by (mean/occupancy)^alpha. Reads within a fragment are positionally correlated, so the term is tempered rather than used at full strength; 0 disables it.",
+                typeid(float),
+                (void *) &covAlpha,
+                "^[0-9]*(\\.[0-9]+)?$"),
+        NOISE_TAU(NOISE_TAU_ID,
+                "--noise-tau",
+                "em2: decay scale of the noise class' score density",
+                "em2: the 'none of the above' class explains a read with density proportional to exp(-bestScore/tau), normalized on [0,1]. Smaller tau concentrates the noise class on very poor matches, protecting low-score but consistent evidence of genuinely present species.",
+                typeid(float),
+                (void *) &noiseTau,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        NOISE_INIT(NOISE_INIT_ID,
+                "--noise-init",
+                "em2: initial mixture mass of the noise class",
+                "em2: starting share of the 'none of the above' class; re-estimated every iteration like the species shares.",
+                typeid(float),
+                (void *) &noiseInit,
+                "^0(\\.[0-9]+)?|1(\\.0+)?$"),
+        EM_MAX_ITER(EM_MAX_ITER_ID,
+                "--max-iter",
+                "em2: maximum EM iterations",
+                "em2: hard iteration cap; the loop also stops when the abundances stop moving and a final pruning pass removes nothing.",
+                typeid(int),
+                (void *) &emMaxIter,
+                "^[1-9][0-9]*$"),
         MULTI_BREADTH(MULTI_BREADTH_ID,
                 "--multi-breadth",
                 "inspect-candidates: add breadth ratio/log10P columns at 512/1024/2048 windows (0 = off)",
@@ -1094,6 +1122,10 @@ LocalParameters::LocalParameters() :
     baitScore = 0.9f;
     baitMinReads = 10;
     baitFrac = 0.5f;
+    covAlpha = 0.0f;
+    noiseTau = 0.2f;
+    noiseInit = 0.05f;
+    emMaxIter = 300;
     multiBreadth = 0;
     windowRuns = 0;
     uniqGap = 0;
@@ -1382,6 +1414,19 @@ LocalParameters::LocalParameters() :
     // across the two steps so a species that survives filtering resolves the same
     // way at classification time.
     
+
+    // em2 (generative abundance EM over a species-candidate DB)
+    em2.push_back(&PARAM_THREADS);
+    em2.push_back(&TAXONOMY_PATH);
+    em2.push_back(&MIN_SCORE);
+    em2.push_back(&MAX_E_VALUE);
+    em2.push_back(&COV_ALPHA);
+    em2.push_back(&NOISE_TAU);
+    em2.push_back(&NOISE_INIT);
+    em2.push_back(&EM_MAX_ITER);
+    em2.push_back(&MIN_UNIQUE_TOP);
+    em2.push_back(&MIN_GENUS_UNIQ_RATIO);
+    em2.push_back(&TIE_RATIO);
 
     // view-candidates (dump a species-candidate DB to human-readable TSV)
     viewCandidates.push_back(&PARAM_THREADS);

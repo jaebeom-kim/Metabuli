@@ -3,6 +3,7 @@ set(workflow_source_files
         workflow/classify-candidates.cpp
         workflow/create-candidates.cpp
         workflow/filter-candidates.cpp
+        workflow/em2.cpp
         workflow/updateDB.cpp
         workflow/add-sub-db.cpp
         workflow/add_to_library.cpp

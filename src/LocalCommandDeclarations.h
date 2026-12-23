@@ -9,6 +9,7 @@ extern int classify(int argc, const char **argv, const Command& command);
 extern int classifyCandidates(int argc, const char **argv, const Command& command);
 extern int createCandidates(int argc, const char **argv, const Command& command);
 extern int filterCandidates(int argc, const char **argv, const Command& command);
+extern int em2(int argc, const char **argv, const Command& command);
 extern int viewCandidates(int argc, const char **argv, const Command& command);
 extern int inspectCandidates(int argc, const char **argv, const Command& command);
 extern int extractUniqueCandidates(int argc, const char **argv, const Command& command);
